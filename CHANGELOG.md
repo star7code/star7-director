@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2 — 2026-11-18
+
+- 修复新版 ComfyUI H3 将条件合并逻辑移入 `_cond_latents` 后，运动引导误报“当前 ComfyUI H3 不支持素材与关键帧同时载入”的问题。
+- 兼容原有的内联合并实现，并检查新版辅助函数中视频、音频条件的合并顺序。
+- 补充当前原生 H3 条件载入、旧版兼容路径及错误合并顺序的回归检查。更新后重启 ComfyUI。
+
 ## 0.3.1 — 2026-10-19
 
 - Correct the v0.3.1 introduction: HD second-pass generation and face repair remain fully available, including LoRA, refinement strength/steps and HD spatial tiling. Only duplicated private hardware chunk/attention backends and their independent selectors were retired; refinement inherits the connected model's optimization patches.

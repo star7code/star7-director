@@ -1,4 +1,4 @@
-__version__="0.3.1"
+__version__="0.3.2"
 from .nodes import NODE_CLASS_MAPPINGS,NODE_DISPLAY_NAME_MAPPINGS
 # Register only the private preview endpoint during normal plugin loading.
 from .vendor.h3 import h3_live_preview as _private_preview
