@@ -5,6 +5,8 @@ from pathlib import Path
 from .core import compile_shot,compile_plan,preflight,identifier,dependency_source,has_motion_successor
 from .storage import Storage
 from .run_logging import event
+from . import drive_audio
+from . import keyframe_strength
 
 
 def data_root(): return Path(__file__).resolve().parent/'data'
@@ -47,7 +49,7 @@ def resolve_media(source):
 def media_revision(plan,shot_id=None):
     result={}
     for shot in ([compile_shot(plan,shot_id)] if shot_id else compile_plan(plan)):
-        for items in [*shot['media'].values(),shot.get('keyframe_media',[])]:
+        for items in [*shot['media'].values(),shot.get('keyframe_media',[]),drive_audio.media(shot)]:
             for item in items:
                 if item.get('from_previous'):continue
                 source=item['source']
@@ -184,8 +186,9 @@ def parameter_matches(plan,shot_id,prompt,record):
             if record.get('path'):
                 store=Storage(data_root())
                 with store.db(plan['id']) as db:
-                    db.execute('UPDATE outputs SET parameter_fingerprint=? WHERE project=? AND shot=? AND fingerprint=?',
-                               (record['parameter_fingerprint'],plan['id'],shot_id,record['fingerprint']))
+                    args=(record['parameter_fingerprint'],plan['id'],shot_id,record['fingerprint'],record['path'])
+                    db.execute('UPDATE outputs SET parameter_fingerprint=? WHERE project=? AND shot=? AND fingerprint=? AND path=?',args)
+                    db.execute('UPDATE video_history SET parameter_fingerprint=? WHERE project=? AND shot=? AND fingerprint=? AND path=?',args)
         # An opaque legacy hash cannot identify a user edit. Retain the result
         # until a readable baseline is available; execution caches stay strict.
         return True
@@ -267,16 +270,12 @@ def load_video(source,start=0.0,duration=6.0,reference_size=None):
 
 def current_shot(plan,shot_id):
     shot=compile_shot(plan,shot_id)
-    requested=max(5,round(shot['duration']*24))
+    requested=max(1,round(shot['duration']*24))
     from .continuity import MODES,options
     head=options(plan,shot)['context_frames'] if shot['continuity']['mode'] in MODES else 0
-    frames=requested+head
-    if shot['continuity']['mode'] in ('motion_guide','previous_latent'):
-        # The exact prefix phase is known when the previous cache is read.
-        # Budget its maximum visible head; do not append a blanket extra chunk.
-        frames=requested+max(22,head)+16
-    if has_motion_successor(plan,shot_id):
-        frames=max(frames,22+17*(frames//17))
+    # Only the visible source tail occupies the prefix. The native VAE needs
+    # 5+17k frames, independently of how the following shot will be generated.
+    frames=max(5,requested+head)
     frames+=(5-frames)%17
     return shot,frames,head
 
@@ -325,7 +324,7 @@ class Star7DirectorConditioning:
             frames=pixel_frames_for_latent_t(shape[2])
         from .keyframe_timeline import require_valid,guide_frame
         require_valid(next(s for s in director_plan['shots'] if s['id']==shot_id))
-        if not processing:check_dependency(director_plan,shot_id,prompt)
+        dependency=None if processing else check_dependency(director_plan,shot_id,prompt)
         settings=director_plan.get('settings',{})
         kwargs={}
         previous_pixels=None
@@ -347,14 +346,23 @@ class Star7DirectorConditioning:
             kwargs['ref_video_'+str(i)]=frames_in
         mode=shot['continuity']['mode']
         motion_keyframes=next(s for s in director_plan['shots'] if s['id']==shot_id).get('input_mode')=='keyframes' and (mode=='motion_guide' or has_motion_successor(director_plan,shot_id))
+        driving=shot.get('drive_audio')
+        timed_keyframes=motion_keyframes or bool(driving)
+        requested=max(1,round(shot['duration']*24))
         endpoint_images={}
         for endpoint,item in shot.get('keyframes',{}).items():
+            percent=keyframe_strength.strength(item)
+            if percent==0:continue
             image=previous_image() if item.get('from_previous') else load_image(item['source'],director_plan.get('reference_size'))
-            if motion_keyframes:endpoint_images[endpoint]=image
+            if timed_keyframes or percent!=100:endpoint_images[endpoint]=(image,percent)
             else:kwargs[endpoint+'_frame']=image
         if first_frame is not None and mode!='independent':raise ValueError('外接首帧与连续性参考不能同时使用，请选择独立镜头')
-        if first_frame is not None:kwargs['first_frame']=first_frame
-        if last_frame is not None:kwargs['last_frame']=last_frame
+        if first_frame is not None:
+            if driving:endpoint_images['first']=(first_frame,100)
+            else:kwargs['first_frame']=first_frame
+        if last_frame is not None:
+            if driving:endpoint_images['last']=(last_frame,100)
+            else:kwargs['last_frame']=last_frame
         if mode=='selected_frame':
             from .continuity import source
             info=source(director_plan,shot_id,prompt) if not processing else postprocess_source(director_plan,shot['continuity']['source_shot'])
@@ -377,44 +385,56 @@ class Star7DirectorConditioning:
                 from .tail_reference import augment_prompt
                 prompt_override=augment_prompt(prompt_override,ref['label'])
         cls=registry('MiniMaxH3MaterialPromptStar7')
-        values=unpack(cls.execute(model,clip,video_vae,audio_vae,prompt_override if prompt_override is not None else shot['prompt'],settings.get('width',960),settings.get('height',544),frames,audio_mode='模型原生生成 / Native',reference_quality='保留高分辨率参考 / Max（显存较高）',**kwargs))
+        conditioned_prompt=prompt_override if prompt_override is not None else shot['prompt']
+        if driving:
+            cue='Use the supplied soundtrack as timed driving audio. Visible speakers match its original words and timing. Preserve pauses and keep silent characters silent.'
+            conditioned_prompt=(conditioned_prompt.rstrip()+'\n\n'+cue).lstrip()
+        values=unpack(cls.execute(model,clip,video_vae,audio_vae,conditioned_prompt,settings.get('width',960),settings.get('height',544),frames,audio_mode='模型原生生成 / Native',reference_quality='保留高分辨率参考 / Max（显存较高）',**kwargs))
         model,positive,latent,_audio,context,_report=values
         # Face identity must follow a character card, never whichever scene or
         # prop happened to occupy <Picture 1> in the user's prompt.
         context=dict(context)
         from .continuity import MODES,apply
-        if mode in MODES and not processing:positive,latent,head=apply(director_plan,shot,positive,latent,video_vae,audio_vae,prompt)
-        elif motion_keyframes and processing:
+        if mode in MODES and not processing:
+            positive,latent,head=apply(director_plan,shot,positive,latent,video_vae,audio_vae,prompt,dependency)
+        elif timed_keyframes and processing:
             from .handoff import EXPORT
             saved=Storage(data_root()).latent_info(director_plan['id'],shot_id,'base',row['version'])
             head=int(saved.get(EXPORT,{}).get('trim_frames',head))
-        if motion_keyframes:
+        if timed_keyframes:
             from .handoff import EXPORT
             latent={**latent,EXPORT:{**latent.get(EXPORT,{}),'trim_frames':head,'keyframe_timeline':1}}
+        if driving and not processing:
+            latent=drive_audio.lock_latent(latent,audio_vae,drive_audio.load(driving,requested),head)
         context['keyframe_points']=[]
         if shot.get('keyframe_points') or endpoint_images:
-            from comfy_extras.nodes_minimax_h3 import MiniMaxH3AddGuide,temporal_shape
+            from comfy_extras.nodes_minimax_h3 import temporal_shape
             native_frames=temporal_shape(frames)[0]
             for point in shot['keyframe_points']:
+                percent=keyframe_strength.strength(point)
+                if percent==0:continue
                 image=load_image(point['source'],director_plan.get('reference_size'))
-                index=head+guide_frame(point['time_seconds'],shot['duration'],max(1,round(shot['duration']*24))) if motion_keyframes else guide_frame(point['time_seconds'],shot['duration'],native_frames)
-                positive=unpack(MiniMaxH3AddGuide.execute(positive,latent,index,vae=video_vae,image=image))[0]
-                context['keyframe_points'].append({'frame_idx':index,'image':image})
-            for endpoint,image in endpoint_images.items():
-                index=head if endpoint=='first' else head+max(1,round(shot['duration']*24))-1
-                positive=unpack(MiniMaxH3AddGuide.execute(positive,latent,index,vae=video_vae,image=image))[0]
-                context['keyframe_points'].append({'frame_idx':index,'image':image})
+                index=head+guide_frame(point['time_seconds'],shot['duration'],requested) if timed_keyframes else guide_frame(point['time_seconds'],shot['duration'],native_frames)
+                positive=keyframe_strength.add_guide(positive,latent,index,video_vae,image,percent)
+                context['keyframe_points'].append({'frame_idx':index,'image':image,**({'strength':percent} if percent!=100 else {})})
+            for endpoint,(image,percent) in endpoint_images.items():
+                index=head if endpoint=='first' else head+requested-1 if timed_keyframes else native_frames-1
+                positive=keyframe_strength.add_guide(positive,latent,index,video_vae,image,percent)
+                context['keyframe_points'].append({'frame_idx':index,'image':image,**({'strength':percent} if percent!=100 else {})})
+            if any('strength' in point for point in context['keyframe_points']):
+                model=keyframe_strength.install(model)
+                context['model']=model
         context['identity_reference']=None
         for card in director_plan['assets']:
             if card['kind']=='character' and card['id'] in shot['labels']:
                 character_sources={m['source'] for m in card.get('media',[]) if m['type']=='image'}
                 index=next((i for i,m in enumerate(shot['media']['image']) if m['source'] in character_sources),None)
                 if index is not None:context['identity_reference']=kwargs['ref_images']['ref_image_'+str(index)];break
-        if shot.get('keyframe_points') or shot.get('keyframes'):
+        if shot.get('keyframe_points') or shot.get('keyframes') or endpoint_images:
             context['positive']=[[tensor,{k:v for k,v in meta.items() if k!='minimax_keyframes'}] for tensor,meta in positive]
         else:context['positive']=positive
         from .handoff import prepare_refinement,restore_prefix
-        context['star7_motion_refinement']=lambda output,conditioning:prepare_refinement(output,conditioning,director_plan,shot_id,prompt)
+        context['star7_motion_refinement']=lambda output,conditioning:prepare_refinement(output,conditioning,director_plan,shot_id,prompt,video_vae)
         context['star7_motion_restore']=restore_prefix
         Storage(data_root()).save_project(director_plan)
         identifier(shot_id)
@@ -444,19 +464,22 @@ class Star7DirectorTrim:
     FUNCTION='trim'
     CATEGORY='Star7/导演台'
     def trim(self,images,audio,director_plan,shot_id,handoff_latent=None):
-        _,_,head=current_shot(director_plan,shot_id)
-        from .handoff import EXPORT
+        shot,_,head=current_shot(director_plan,shot_id)
+        from .handoff import EXPORT,export_native_end
         if handoff_latent is not None:head=int(handoff_latent.get(EXPORT,{}).get('trim_frames',head))
-        if len(images)<=head:raise ValueError('生成视频短于连续性参考头')
-        shot=compile_shot(director_plan,shot_id);requested=max(1,round(shot['duration']*24))
-        motion_timeline=shot['continuity']['mode']=='motion_guide' or has_motion_successor(director_plan,shot_id)
-        if not motion_timeline and (shot.get('keyframes',{}).get('last') or shot.get('keyframe_points')) and len(images)>requested:
+        requested=max(1,round(shot['duration']*24))
+        end=head+requested
+        if head<0 or len(images)<end:
+            raise ValueError(f'视频解码帧数不足：引导头 {head} 帧、镜头需要 {requested} 帧，实际共解码 {len(images)} 帧')
+        if shot.get('drive_audio'):
+            return images[head:end],drive_audio.load(shot['drive_audio'],requested),requested
+        if export_native_end(director_plan,shot,head,requested,len(images))>end:
             from .endpoint_timing import fit_endpoints
             if head:
                 images=images[head:];audio=dict(audio);audio['waveform']=audio['waveform'][...,round(head/24*audio['sample_rate']):]
             result,output=fit_endpoints(images,audio,requested)
             return result,output,len(result)
-        result=images[head:head+requested]
+        result=images[head:end]
         output=dict(audio)
         start=round(head/24*audio['sample_rate'])
         end=start+round(len(result)/24*audio['sample_rate'])
@@ -465,37 +488,56 @@ class Star7DirectorTrim:
 
 class Star7DirectorComplete:
     @classmethod
-    def INPUT_TYPES(cls):return {'required':{'filenames':('STAR7_DIRECTOR_VIDEO',),'director_plan':('STAR7_DIRECTOR_PLAN',),'shot_id':('STRING',{'default':'shot_001'}),'frame_count':('INT',)},'optional':{'handoff_latent':('LATENT',)},'hidden':{'prompt':'PROMPT'}}
+    def INPUT_TYPES(cls):return {'required':{'filenames':('STAR7_DIRECTOR_VIDEO',),'director_plan':('STAR7_DIRECTOR_PLAN',),'shot_id':('STRING',{'default':'shot_001'}),'frame_count':('INT',)},'optional':{'handoff_latent':('LATENT',),'base_cache_version':('STRING',{'forceInput':True})},'hidden':{'prompt':'PROMPT'}}
     RETURN_TYPES=('STRING',)
     FUNCTION='finish'
     OUTPUT_NODE=True
     CATEGORY='Star7/导演台'
-    def finish(self,filenames,director_plan,shot_id,frame_count,prompt=None,handoff_latent=None):
+    def finish(self,filenames,director_plan,shot_id,frame_count,prompt=None,handoff_latent=None,base_cache_version=None):
         paths=filenames[1]
         path=next((p for p in reversed(paths) if str(p).lower().endswith(('.mp4','.webm','.mkv'))),None)
         if path is None or not Path(path).is_file():raise ValueError('没有找到本镜头输出视频')
         fingerprint=run_fingerprint(director_plan,shot_id,prompt)
-        store=Storage(data_root());base,_=Star7DirectorBaseCache().find(director_plan,shot_id,prompt);original=next(s for s in director_plan['shots'] if s['id']==shot_id)
+        store=Storage(data_root())
+        if base_cache_version is None:
+            # Older external graphs may omit the cache version output.
+            base,_=Star7DirectorBaseCache().find(director_plan,shot_id,prompt)
+            base_cache_version=base['version'] if base else None
+        original=next(s for s in director_plan['shots'] if s['id']==shot_id)
         from .parameter_state import encode
         previous=store.latest_output(director_plan['id'],shot_id)
         handoff_version=None
         if handoff_latent is not None:
-            from .handoff import EXPORT,KEY
+            from .handoff import EXPORT,KEY,export_native_end
+            from .vendor.aimixer.h3_motion_context import video_from_latent,pixel_frames_for_latent_t
             snapshot={k:handoff_latent[k] for k in ('samples',KEY,'star7_face_latent_overlays') if k in handoff_latent}
-            snapshot[EXPORT]={**handoff_latent.get(EXPORT,{}),'trim_frames':int(handoff_latent.get(EXPORT,{}).get('trim_frames',current_shot(director_plan,shot_id)[2])),'frame_count':int(frame_count),'base_version':base['version'] if base else None}
+            shot,_,default_head=current_shot(director_plan,shot_id)
+            head=int(handoff_latent.get(EXPORT,{}).get('trim_frames',default_head))
+            native_frames=pixel_frames_for_latent_t(video_from_latent(handoff_latent).shape[2])
+            snapshot[EXPORT]={**handoff_latent.get(EXPORT,{}),'trim_frames':head,'frame_count':int(frame_count),'base_version':base_cache_version,
+                              'native_end':export_native_end(director_plan,shot,head,int(frame_count),native_frames)}
             handoff_version=store.save_latent(director_plan['id'],shot_id,'final',fingerprint,snapshot)
             event('handoff_cache_saved',project=director_plan['id'],shot=shot_id,version=handoff_version)
-        store.record_output(director_plan['id'],shot_id,fingerprint,str(path),frame_count,post=original.get('post',{}),base_version=base['version'] if base else None,parameter_fingerprint=encode(director_plan,shot_id,previous),handoff_version=handoff_version)
+        store.record_output(director_plan['id'],shot_id,fingerprint,str(path),frame_count,post=original.get('post',{}),base_version=base_cache_version,parameter_fingerprint=encode(director_plan,shot_id,previous),handoff_version=handoff_version)
         from .batch_runner import release_after_clip
         release_after_clip(director_plan,shot_id)
         return ('镜头已完成：'+shot_id,)
 
 class Star7DirectorBaseCache:
-    def find_for_process(self,plan,sid,prompt):
-        row,fingerprint=self.find(plan,sid,prompt)
+    @staticmethod
+    def motion_source(plan,sid):
+        source=dependency_source(plan,sid)
+        if source and compile_shot(plan,sid)['continuity']['mode'] in ('motion_guide','previous_latent'):
+            return source
+
+    def find_for_process(self,plan,sid,prompt,*,allow_legacy_motion=True):
+        record=Storage(data_root()).latest_output(plan['id'],sid)
+        restored=bool(record and record.get('restored'))
+        version=record.get('base_version') if record and (restored or self.motion_source(plan,sid)) else None
+        if restored and not version:return None,None
+        row,fingerprint=self.find(plan,sid,prompt,required_version=version,allow_legacy_motion=allow_legacy_motion)
         if row:return row,fingerprint
         from .parameter_state import baseline,snapshot,visible_changes
-        record=Storage(data_root()).latest_output(plan['id'],sid)
         if not record or not record.get('base_version'):return None,None
         old=baseline(plan,sid,record)
         if old is None:return None,None
@@ -504,7 +546,7 @@ class Star7DirectorBaseCache:
         import copy
         source=copy.deepcopy(plan);drift=old['inputs'].get('drift_control') or {}
         source['continuity_settings']={**source.get('continuity_settings',{}),'drift_control':bool(drift),'drift_strength':drift.get('strength',.3)}
-        row,fingerprint=self.find(source,sid,prompt)
+        row,fingerprint=self.find(source,sid,prompt,required_version=version,allow_legacy_motion=allow_legacy_motion)
         return (row,fingerprint) if row and row['version']==record['base_version'] else (None,None)
     @classmethod
     def INPUT_TYPES(cls):return {'required':{'latent':('LATENT',{'lazy':True}),'director_plan':('STAR7_DIRECTOR_PLAN',),'shot_id':('STRING',{'default':'shot_001'})},'hidden':{'prompt':'PROMPT'}}
@@ -513,26 +555,44 @@ class Star7DirectorBaseCache:
     FUNCTION='save_or_restore'
     OUTPUT_NODE=True
     CATEGORY='Star7/导演台'
-    def find(self,director_plan,shot_id,prompt):
+    def find(self,director_plan,shot_id,prompt,required_version=None,*,allow_legacy_motion=False):
         if director_plan.get('runtime',{}).get('scope')=='process':
             from .batch_runner import approved_pin
             pin=approved_pin(director_plan,shot_id)
-            if pin and (data_root()/pin['artifact']).is_file():return pin,pin['fingerprint']
+            if pin and (required_version is None or pin['version']==required_version) and (data_root()/pin['artifact']).is_file():return pin,pin['fingerprint']
         expected=run_fingerprint(director_plan,shot_id,prompt,stage='base')
         store=Storage(data_root());rows=[r for r in store.stages(director_plan['id']) if r['shot']==shot_id and r['stage']=='base' and (data_root()/r['artifact']).is_file()]
+        if required_version is not None:rows=[row for row in rows if row['version']==required_version]
+        source=self.motion_source(director_plan,shot_id) if rows else None
+        if source:
+            from .batch_runner import approved_reference
+            from .handoff import KEY
+            pid=director_plan['id']
+            source_record=approved_reference(director_plan,shot_id,source) or store.latest_output(pid,source) or {}
+            wanted_base=source_record.get('base_version')
+            matches={}
+        def accepts(row):
+            if not source:return True
+            version=row['version']
+            if version not in matches:
+                guide=store.latent_info(pid,shot_id,'base',version).get(KEY,{})
+                bound_postprocess=allow_legacy_motion and version==required_version
+                matches[version]=(bool(wanted_base) and guide.get('source_base_version')==wanted_base and
+                                  (bool(guide.get('visible_tail')) or bound_postprocess)) or (not guide and bound_postprocess)
+            return matches[version]
         for row in reversed(rows):
-            if row['fingerprint']==expected or store.base_alias_matches(director_plan['id'],shot_id,row['version'],expected):return row,row['fingerprint']
+            if (row['fingerprint']==expected or store.base_alias_matches(director_plan['id'],shot_id,row['version'],expected)) and accepts(row):return row,row['fingerprint']
         for old in (run_fingerprint(director_plan,shot_id,prompt,stage='base',legacy_base_dependencies=True),run_fingerprint(director_plan,shot_id,prompt,stage='base',legacy_base_dependencies=True,legacy_dependencies=True)):
             for row in reversed(rows):
-                if row['fingerprint']==old:
+                if row['fingerprint']==old and accepts(row):
                     store.alias_base(director_plan['id'],shot_id,row['version'],expected);return row,row['fingerprint']
         identity='semantic:'+run_fingerprint(director_plan,shot_id,prompt,stage='base',parameter_only=True)
         for row in reversed(rows):
-            if store.base_alias_matches(director_plan['id'],shot_id,row['version'],identity):return row,row['fingerprint']
+            if store.base_alias_matches(director_plan['id'],shot_id,row['version'],identity) and accepts(row):return row,row['fingerprint']
         # Recover provenance of older caches from the job which produced the video.
         record=store.latest_output(director_plan['id'],shot_id)
         candidate=next((r for r in rows if record and r['version']==record.get('base_version')),None)
-        if candidate:
+        if candidate and accepts(candidate):
             for task_path in (data_root()/'projects'/director_plan['id']/'batches').glob('*.json'):
                 try:
                     task=json.loads(task_path.read_text(encoding='utf-8'));result=task.get('results',{}).get(shot_id,{})
@@ -564,7 +624,7 @@ class Star7DirectorBaseCache:
                 for combination in itertools.islice(itertools.product(*choices),64):
                     overrides=dict(combination);old=run_fingerprint(director_plan,shot_id,prompt,stage='base',legacy_base_dependencies=True,dependency_records=overrides)
                     for row in reversed(rows):
-                        if row['fingerprint']==old:store.alias_base(director_plan['id'],shot_id,row['version'],expected);return row,row['fingerprint']
+                        if row['fingerprint']==old and accepts(row):store.alias_base(director_plan['id'],shot_id,row['version'],expected);return row,row['fingerprint']
         return None,expected
     def check_lazy_status(self,director_plan,shot_id,latent=None,prompt=None):
         row,_=self.find(director_plan,shot_id,prompt)
@@ -581,6 +641,9 @@ class Star7DirectorBaseCache:
             event('base_cache_restored',project=director_plan['id'],shot=shot_id,version=row['version'])
             return latent,row['version']
         if latent is None:raise ValueError('基础采样没有返回 latent')
+        if row is not None:
+            # A force-regenerated take may have matched an older cache alias.
+            fingerprint=run_fingerprint(director_plan,shot_id,prompt,stage='base')
         version=store.save_latent(director_plan['id'],shot_id,'base',fingerprint,latent)
         store.alias_base(director_plan['id'],shot_id,version,'semantic:'+run_fingerprint(director_plan,shot_id,prompt,stage='base',parameter_only=True))
         event('base_cache_saved',project=director_plan['id'],shot=shot_id,version=version)

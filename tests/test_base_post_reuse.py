@@ -6,6 +6,43 @@ ROOT=Path(__file__).resolve().parents[1];sys.path[:0]=[str(ROOT.parents[1]),str(
 pkg=types.ModuleType('post_reuse_test');pkg.__path__=[str(ROOT)];sys.modules[pkg.__name__]=pkg
 rt=importlib.import_module(pkg.__name__+'.runtime')
 class Tests(unittest.TestCase):
+ def test_motion_cache_requires_visible_tail_and_source_except_for_bound_postprocess(self):
+  from comfy.nested_tensor import NestedTensor
+  h=importlib.import_module(pkg.__name__+'.handoff')
+  cache=rt.Star7DirectorBaseCache()
+  p={'schema_version':'1.0','id':'motion','assets':[],'shots':[{'id':'a','prompt':'scene'},{'id':'b','prompt':'continue','duration':1,'continuity':{'mode':'motion_guide','source_shot':'a'}}]}
+  with tempfile.TemporaryDirectory(dir=ROOT/'tests') as tmp,patch.object(rt,'data_root',return_value=Path(tmp)),patch.object(rt,'run_fingerprint',return_value='same'):
+   store=rt.Storage(tmp);av=NestedTensor((torch.zeros(1,24,17,2,2),torch.zeros(1,32,2,93)))
+   def stage(guide,fingerprint='same'):
+    return store.save_latent('motion','b','base',fingerprint,{'samples':av,h.KEY:guide})
+   def parent(version):
+    path=Path(tmp)/(version+'.mp4');path.touch()
+    store.record_output('motion','a',version,str(path),24,base_version=version)
+   parent('source1')
+   old=stage({'source_shot':'a','source_base_version':'source1','trim_frames':26})
+   path=Path(tmp)/'old.mp4';path.touch();store.record_output('motion','b','old',str(path),24,base_version=old)
+   self.assertIsNone(cache.find(p,'b',{})[0])
+   self.assertEqual(cache.find_for_process(p,'b',{})[0]['version'],old)
+   self.assertIsNone(cache.find_for_process(p,'b',{},allow_legacy_motion=False)[0])
+   current_guide={'source_shot':'a','source_base_version':'source1','visible_tail':True,'trim_frames':22}
+   current=stage(current_guide,'old-identity');store.alias_base('motion','b',current,'semantic:same')
+   stage({**current_guide,'source_base_version':'other'})
+   self.assertEqual(cache.find(p,'b',{})[0]['version'],current)
+   self.assertEqual(cache.find_for_process(p,'b',{})[0]['version'],old)
+   parent('source2')
+   self.assertIsNone(cache.find(p,'b',{})[0]);self.assertIsNone(cache.find_for_process(p,'b',{})[0])
+   # Even a concurrently indexed, otherwise matching take cannot replace the
+   # one actually passed from the base node to the finished video.
+   p['runtime']={'scope':'one'};latent={'samples':av,h.KEY:{**current_guide,'source_base_version':'source2'},h.EXPORT:{'trim_frames':22}}
+   _,used=cache.save_or_restore(p,'b',latent,{})
+   later=stage(latent[h.KEY])
+   self.assertEqual(cache.find(p,'b',{})[0]['version'],later)
+   finished=Path(tmp)/'complete.mp4';finished.touch()
+   rt.Star7DirectorComplete().finish((True,[str(finished)]),p,'b',24,handoff_latent=latent,base_cache_version=used)
+   record=store.latest_output('motion','b')
+   self.assertEqual(record['base_version'],used)
+   self.assertEqual(store.latent_info('motion','b','final',record['handoff_version'])[h.EXPORT]['base_version'],used)
+
  def test_batch_matching_does_not_downgrade_and_still_detects_base_edits(self):
   p={'schema_version':'1.0','id':'policy','assets':[],'shots':[{'id':'a','prompt':'garden','duration':1,'post':{'hd':True,'face':True}}]}
   with tempfile.TemporaryDirectory(dir=ROOT/'tests') as tmp,patch.object(rt,'data_root',return_value=Path(tmp)):

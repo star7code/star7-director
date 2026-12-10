@@ -1,9 +1,13 @@
 """Keep a supplied last frame when H3 rounds the native temporal length up."""
-def fit_endpoints(images,audio,frames):
+def frame_indices(count,frames,device=None):
+    """The exact frame selection used by the endpoint-preserving export."""
+    import torch
+    if frames==1:return torch.tensor([count-1],device=device)
+    return torch.linspace(0,count-1,frames,device=device).round().long()
+
+def fit_audio(audio,count,frames):
+    """Apply the original pitch-preserving endpoint export to its source audio."""
     import torch,subprocess,imageio_ffmpeg
-    count=len(images)
-    if count<=frames:return images,audio
-    indices=torch.linspace(0,count-1,frames,device=images.device).round().long() if frames>1 else torch.tensor([count-1],device=images.device)
     output=dict(audio);rate=audio['sample_rate'];wave=audio['waveform'];target=round(frames/24*rate);source=round(count/24*rate)
     factor=count/frames;filters=[]
     while factor>2:filters.append('atempo=2');factor/=2
@@ -18,6 +22,13 @@ def fit_endpoints(images,audio,frames):
         if samples.shape[-1]<target:samples=torch.nn.functional.pad(samples,(0,target-samples.shape[-1]))
         rows.append(samples[...,:target])
     output['waveform']=torch.stack(rows).to(device=wave.device,dtype=wave.dtype)
+    return output
+
+def fit_endpoints(images,audio,frames):
+    count=len(images)
+    if count<=frames:return images,audio
+    indices=frame_indices(count,frames,images.device)
+    output=fit_audio(audio,count,frames)
     from .vendor.h3.frame_memory import SelectedFrames,storage_active
     lazy=storage_active()
     selected=SelectedFrames(images,indices.cpu().tolist()) if lazy else images[indices]

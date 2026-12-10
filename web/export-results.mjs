@@ -1,11 +1,12 @@
+import {randomUUID} from './random-id.mjs';
 import {chooseDirectory,saveExport} from './export-save.mjs?v=20261015-modelonly';
 export function mountExportResults(){
  const $=id=>document.getElementById(id);let result=null,items=[],selected=0,pending=null;
  const send=data=>parent.postMessage(data,location.origin);
  function select(index){selected=index;const item=items[index];if(!item)return;$('export-result-video').pause();$('export-result-video').src=item.url;$('export-result-position').textContent=(result.scope==='segments'?`第 ${index+1} / ${items.length} 段 · `:'')+(item.name||item.filename);$('export-result-prev').disabled=index===0;$('export-result-next').disabled=index>=items.length-1;for(const [i,button] of [...$('export-result-list').children].entries())button.classList.toggle('active',i===index)}
  function busy(value){for(const id of ['export-result-open','export-result-download','export-result-zip'])$(id).disabled=value}
- async function save(zip){if(!result||pending)return;const current=result;pending=crypto.randomUUID();busy(true);try{const directory=await chooseDirectory();$('export-result-status').textContent=zip?'正在保存 ZIP…':'正在保存视频…';const message=await saveExport(directory,current,zip);if(result===current)$('export-result-status').textContent=message}catch(error){if(result===current)$('export-result-status').textContent=error.name==='AbortError'?'已取消选择目录':error.message}finally{pending=null;busy(false)}}
- function action(value){if(!result||pending)return;pending=crypto.randomUUID();busy(true);$('export-result-status').textContent=value==='downloads'?'正在保存全部视频到系统下载目录…':'正在打开导出文件夹…';send({type:'star7-director-export-action',requestId:pending,projectId:result.project_id,filename:items[selected].filename,action:value})}
+ async function save(zip){if(!result||pending)return;const current=result;pending=randomUUID();busy(true);try{const directory=await chooseDirectory();$('export-result-status').textContent=zip?'正在保存 ZIP…':'正在保存视频…';const message=await saveExport(directory,current,zip);if(result===current)$('export-result-status').textContent=message}catch(error){if(result===current)$('export-result-status').textContent=error.name==='AbortError'?'已取消选择目录':error.message}finally{pending=null;busy(false)}}
+ function action(value){if(!result||pending)return;pending=randomUUID();busy(true);$('export-result-status').textContent=value==='downloads'?'正在保存全部视频到系统下载目录…':'正在打开导出文件夹…';send({type:'star7-director-export-action',requestId:pending,projectId:result.project_id,filename:items[selected].filename,action:value})}
  window.addEventListener('message',e=>{
   if(e.origin!==location.origin||e.source!==parent)return;
   if(e.data?.type==='star7-director-export-action-result'&&e.data.requestId===pending){pending=null;busy(false);$('export-result-status').textContent=e.data.error||e.data.message+(e.data.directory?'：'+e.data.directory:'');return}

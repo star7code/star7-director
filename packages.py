@@ -13,6 +13,9 @@ def project_assets(plan):
     for shot in plan['shots']:
         images=[m for m in [*shot.get('keyframes',{}).values(),*shot.get('keyframe_points',[])] if m.get('source') and not m.get('from_previous')]
         for image in images:image.setdefault('type','image')
+        if shot.get('drive_audio'):
+            shot['drive_audio']['type']='audio'
+            images.append(shot['drive_audio'])
         if images:result.append({'media':images,'shot_id':shot['id']})
     return result
 

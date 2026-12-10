@@ -159,7 +159,7 @@ class MotionTimelineTests(unittest.TestCase):
   before=core._compile_shot(p,'a',parameter_payload=True);self.assertEqual(before['av_handoff']['context_frames'],39);self.assertFalse(before['av_handoff']['audio'])
   self.assertEqual(parameter.editable_inputs(before)['continuity']['mode'],'motion_guide')
   rt=importlib.import_module(pkg.__name__+'.runtime')
-  self.assertGreaterEqual(rt.current_shot(p,'prev')[1],22+17*(72//17))
+  self.assertEqual(rt.current_shot(p,'prev')[1],73)
   p['shots'][1]['keyframe_motion']=False;after=core._compile_shot(p,'a',parameter_payload=True)
   self.assertTrue(any(c['field']=='shot.continuity' for c in parameter.visible_changes(before,after)))
   self.assertIsNone(core.dependency_source(p,'a'));self.assertEqual(core.compile_shot(p,'a')['continuity']['mode'],'independent')
@@ -183,15 +183,15 @@ class MotionTimelineTests(unittest.TestCase):
   class Vae:
    def encode(self,images):return torch.zeros(1,24,1,images.shape[1]//16,images.shape[2]//16)
   handoff=importlib.import_module(pkg.__name__+'.handoff');original_apply=continuity.apply;heads=[]
+  info={'id':'prev','record':{'frame_count':73,'base_version':'base_previous','post':{}}}
   def apply(_plan,_shot,positive,latent,*args):
    from comfy_extras.nodes_minimax_h3 import temporal_shape
    video,audio=latent['samples'].tensors;source_frames,source_t,_=temporal_shape(rt.current_shot(_plan,'prev')[1])
    previous={'samples':comfy.nested_tensor.NestedTensor((torch.zeros(1,24,source_t,*video.shape[-2:]),torch.zeros_like(audio)))}
-   info={'id':'prev','record':{'frame_count':72,'base_version':'base_previous','post':{}}}
-   with patch.object(handoff,'load_source',return_value=previous),patch.object(continuity,'source',return_value=info):result=original_apply(_plan,_shot,positive,latent,*args)
+   with patch.object(handoff,'load_source',return_value=previous),patch.object(handoff,'check_request',return_value=handoff.window(source_frames,0,73,22)):result=original_apply(_plan,_shot,positive,latent,*args)
    heads.append(result[2]);return result
-  p=self.fixture();p['settings']={'width':96,'height':64,'fps':24};p['continuity_settings']={'audio':False};pixels=torch.zeros(1,64,96,3)
-  with tempfile.TemporaryDirectory(dir=ROOT/'tests') as tmp,patch.object(rt,'data_root',return_value=Path(tmp)),patch.object(rt,'preflight',return_value=[]),patch.object(rt,'load_image',return_value=pixels),patch.object(rt,'registry',return_value=backend.MiniMaxH3MaterialPromptStar7),patch.object(continuity,'check_dependency'),patch.object(continuity,'apply',side_effect=apply) as applied:
+  p=self.fixture();p['shots'][0]['duration']=73/24;p['settings']={'width':96,'height':64,'fps':24};p['continuity_settings']={'audio':False};pixels=torch.zeros(1,64,96,3)
+  with tempfile.TemporaryDirectory(dir=ROOT/'tests') as tmp,patch.object(rt,'data_root',return_value=Path(tmp)),patch.object(rt,'preflight',return_value=[]),patch.object(rt,'load_image',return_value=pixels),patch.object(rt,'registry',return_value=backend.MiniMaxH3MaterialPromptStar7),patch.object(continuity,'check_dependency',return_value=info),patch.object(continuity,'apply',side_effect=apply) as applied:
    result=rt.Star7DirectorConditioning().prepare(p,'a',object(),Clip(),Vae(),None)
   applied.assert_called_once();context=result[3];self.assertIsNone(context.get('first_frame'));self.assertIsNone(context.get('last_frame'))
   head=heads[0];self.assertGreaterEqual(head,22);self.assertEqual(result[2]['star7_export_timeline']['trim_frames'],head)
@@ -212,8 +212,62 @@ class MotionTimelineTests(unittest.TestCase):
   handoff=importlib.import_module(pkg.__name__+'.handoff');p=self.fixture();p['shots'][0]['input_mode']='keyframes'
   base={'samples':[{'shape':(1,24,27,4,6)}]}
   store=types.SimpleNamespace(latest_output=lambda *args:{'frame_count':72,'base_version':'base'},latent_info=lambda *args:base)
-  with self.assertRaisesRegex(ValueError,'旧关键帧时间轴'):handoff.check_request(p,'a',{},store=store)
+  with self.assertRaisesRegex(ValueError,'缺少可验证的导出时间轴'):handoff.check_request(p,'a',{},store=store)
   base['star7_export_timeline']={'trim_frames':0,'keyframe_timeline':1};handoff.check_request(p,'a',{},store=store)
+
+ def test_switching_successor_after_first_only_export_uses_selected_version(self):
+  h=importlib.import_module(pkg.__name__+'.handoff');p=self.fixture()
+  actual={'input_mode':'keyframes','keyframes':{'first':{'source':'start.png'}}}
+  saved=parameter.PREFIX+json.dumps({'inputs':{'shot':actual}})
+  record={'frame_count':336,'base_version':'base','handoff_version':'final','parameter_fingerprint':saved}
+  # The project is editable: a later change to the source's tail must not affect this video.
+  p['shots'][0].update(input_mode='keyframes',keyframes={'last':{'source':'later.png'}})
+  samples=[{'shape':(1,24,102,4,6)}];base={'samples':samples};final={'samples':samples,h.EXPORT:{'trim_frames':0,'frame_count':336,'base_version':'base'}}
+  store=types.SimpleNamespace(latest_output=lambda *args:record,latent_info=lambda _,sid,stage,version:{'base':base,'final':final}[stage])
+  layout=h.check_request(p,'a',{},store=store)
+  self.assertEqual((layout['guide_end'],layout['guide_frames'],layout['trim_frames']),(336,22,22))
+  self.assertNotIn('source_indices',layout)
+  final[h.EXPORT]['base_version']='other'
+  with self.assertRaisesRegex(ValueError,'版本不一致'):h.check_request(p,'a',{},store=store)
+
+ def test_old_and_new_retimed_outputs_recover_same_visible_frames(self):
+  import torch
+  h=importlib.import_module(pkg.__name__+'.handoff');rt=importlib.import_module(pkg.__name__+'.runtime')
+  p=self.fixture();old=copy.deepcopy(p);old['shots'][1]['keyframe_motion']=False
+  old['shots'][0].update(input_mode='keyframes',keyframes={'last':{'source':'end.png'}})
+  count,total=72,90;record={'frame_count':count,'path':'clip.mp4','base_version':'v'}
+  final={'trim_frames':0,'frame_count':count,'base_version':'v'}
+  with tempfile.TemporaryDirectory(dir=ROOT/'tests') as tmp,patch.object(rt,'data_root',return_value=Path(tmp)):
+   batches=Path(tmp)/'projects'/p['id']/'batches';batches.mkdir(parents=True)
+   (batches/'matched.json').write_text(json.dumps({'plan':old,'results':{'prev':{'path':'clip.mp4','prompt_id':'prompt'}}}),encoding='utf-8')
+   historical=h.stored_layout(p,'prev',record,total,{},final,22)
+   current=h.stored_layout(p,'prev',record,total,{},{**final,'native_end':total},22)
+  self.assertEqual(current,historical)
+  self.assertEqual(current['source_indices'],torch.linspace(0,total-1,count).round().long().tolist()[-22:])
+  self.assertEqual(current['guide_end'],total)
+  self.assertEqual((current['source_native_start'],current['source_visible_frames']),(0,count))
+
+ def test_visible_audio_uses_latent_ticks_at_real_join_and_legacy_atempo(self):
+  import torch,math
+  from comfy.nested_tensor import NestedTensor
+  node=importlib.import_module(pkg.__name__+'.visible_tail_audio')
+  fit_audio=importlib.import_module(pkg.__name__+'.endpoint_timing').fit_audio
+  ticks=torch.arange(601,dtype=torch.float32).reshape(1,1,1,-1).expand(1,32,2,-1)
+  prev={'samples':NestedTensor((torch.zeros(1,24,102,1,1),ticks))}
+  self.assertTrue(torch.equal(node.visible_audio(prev,{'guide_frames':22,'source_end':336}),ticks[...,523:560]))
+  class AudioVae:
+   audio_sample_rate=32000
+   def decode(self,_):
+    t=torch.arange(120000)/self.audio_sample_rate
+    return (.04*torch.sin(2*torch.pi*(220*t+70*t*t)))[None,:,None].expand(1,-1,2).clone()
+   def encode(self,pcm):
+    self.pcm=pcm
+    return torch.zeros(1,32,2,math.ceil(pcm.shape[1]/800))
+  vae=AudioVae();layout={'guide_frames':22,'source_end':90,'source_native_start':0,'source_visible_frames':72}
+  restored=node.visible_audio(prev,layout,vae)
+  self.assertEqual(restored.shape[-1],37)
+  delivered=fit_audio({'waveform':vae.decode(None).movedim(-1,1),'sample_rate':32000},90,72)
+  self.assertTrue(torch.equal(vae.pcm.movedim(-1,1),delivered['waveform'][...,-round(22/24*32000):]))
 
 
 class ImageFitTests(unittest.TestCase):
@@ -226,10 +280,21 @@ class ImageFitTests(unittest.TestCase):
    path.unlink()
    with self.assertRaises(OSError):tail.output_revision(info)
 
- def test_one_decimal_matches_native_guide_position(self):
-  self.assertEqual(timeline.round_time(4.166666666666667),4.2)
-  self.assertEqual(timeline.round_time(7.1499999999999995),7.2)
-  self.assertEqual(timeline.guide_frame(4.166666666666667,10,243),timeline.guide_frame(4.2,10,243))
+ def test_boundary_roles_and_precise_guide_position(self):
+  p=plan();shot=p['shots'][0];shot['duration']=10+2/30;shot['keyframes']={}
+  shot['keyframe_points']=[{'id':i,'source':i+'.png','time_seconds':t} for i,t in [('a',.03),('b',4+4/24),('c',10)]]
+  self.assertEqual(timeline.active_endpoints(shot),{})
+  self.assertEqual(len(timeline.active_points(shot)),3)
+  shot['keyframe_points'][0]['time_seconds']=0
+  shot['keyframe_points'][-1]['time_seconds']=shot['duration']
+  compiled=core.compile_shot(p,'a')
+  self.assertEqual({k:f['id'] for k,f in compiled['keyframes'].items()},{'first':'a','last':'c'})
+  self.assertEqual([f['id'] for f in compiled['keyframe_points']],['b'])
+  self.assertEqual(shot['keyframe_points'][1]['time_seconds'],4+4/24)
+  self.assertEqual(timeline.guide_frame(4+4/24,10,240),100)
+  self.assertEqual(timeline.guide_frame(4.2,10,240),101)
+  shot['keyframe_points'][-1]['time_seconds']=10.07
+  with self.assertRaisesRegex(ValueError,'超出'):timeline.require_valid(shot)
   self.assertEqual(timeline.guide_frame(0,10,243),0)
   self.assertEqual(timeline.guide_frame(10,10,243),242)
 

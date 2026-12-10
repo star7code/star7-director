@@ -34,6 +34,14 @@ def finish_upload(path,original,kind,digest,media_root=None):
     verify_upload(path,kind)
     relative=path.relative_to(media_root or MEDIA).as_posix() if media_root is not None or path.is_relative_to(MEDIA) else path.name
     result={'source':'star7-director/'+relative,'type':kind,'original_name':original,'content_hash':digest,'size':path.stat().st_size}
+    if kind=='audio':
+        import av
+        with av.open(str(path)) as container:
+            stream=container.streams.audio[0]
+            if stream.duration is not None and stream.time_base:
+                result['source_duration']=float(stream.duration*stream.time_base)
+            elif container.duration is not None:
+                result['source_duration']=float(container.duration/av.time_base)
     if kind=='image':
         from PIL import Image,ImageOps
         thumbnail=path.with_name(path.stem+'.thumb.webp')

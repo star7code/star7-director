@@ -66,6 +66,7 @@ def own_media(plan):
     for shot in plan['shots']:
         visit(shot.get('keyframes',{}),'keyframes/'+shot['id'])
         visit(shot.get('keyframe_points',[]),'keyframes/'+shot['id'])
+        visit(shot.get('drive_audio'),'drive-audio/'+shot['id'])
     if aliases:plan['media_aliases']=aliases
     return mappings
 def migrate_cache(pid):
@@ -108,7 +109,7 @@ def clone(plan,workflow,title=None):
                 dest=folder(target)/'cache'/row['shot']/row['stage']/path.name;dest.parent.mkdir(parents=True,exist_ok=True);copy_atomic(path,dest)
                 with store.db(target) as db:db.execute('INSERT INTO stages VALUES (?,?,?,?,?,?)',(target,row['shot'],row['stage'],row['version'],row['fingerprint'],str(dest.relative_to(data_root()))))
             with store.db(source) as source_db,store.db(target) as db:
-                for table in ('outputs','base_aliases','retired_base_versions','films','output_versions'):
+                for table in ('outputs','base_aliases','retired_base_versions','films','output_versions','video_history'):
                     if not db.execute('SELECT 1 FROM sqlite_master WHERE type="table" AND name=?',(table,)).fetchone():continue
                     columns=[r[1] for r in source_db.execute('PRAGMA table_info('+table+')')];rows=source_db.execute('SELECT * FROM '+table+' WHERE project=?',(source,)).fetchall()
                     for row in rows:
@@ -117,7 +118,7 @@ def clone(plan,workflow,title=None):
         except Exception:
             database=Storage(data_root())
             with database.db(target) as db:
-                for table in ('stages','outputs','base_aliases','retired_base_versions','films','output_versions'):
+                for table in ('stages','outputs','base_aliases','retired_base_versions','films','output_versions','video_history'):
                     if db.execute('SELECT 1 FROM sqlite_master WHERE type="table" AND name=?',(table,)).fetchone():db.execute('DELETE FROM '+table+' WHERE project=?',(target,))
             path=folder(target).resolve();base=(data_root()/'projects').resolve()
             if path.parent==base and path.name==target and path.exists():shutil.rmtree(path)

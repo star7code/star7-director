@@ -30,6 +30,7 @@ def check_dependency(plan,shot_id,prompt):
     if shot['continuity']['mode']!='independent':
         info=source(plan,shot_id,prompt)
         if shot['continuity']['mode']=='tail_reference' and (not info or 'path' not in info):raise ValueError('尾帧画面参考需要前一镜头已生成的成品视频')
+        return info
 def export_tail(info,n,audio=True):
     import av,torch,numpy as np
     from pathlib import Path
@@ -49,10 +50,11 @@ def export_tail(info,n,audio=True):
     sound=load_audio(annotated,max(0,(count-max(24,n))/24),max(24,n)/24) if audio and has_audio else None
     return torch.stack(list(frames)),sound
 
-def apply(plan,shot,positive,latent,video_vae,audio_vae,prompt):
+def apply(plan,shot,positive,latent,video_vae,audio_vae,prompt,motion_source=None):
     from .vendor.aimixer.h3_motion_context import apply_motion_context,CTX_AUDIO_END_KEY,CTX_FRAME_KEY,FPS,AUDIO_HZ
     from .vendor.aimixer.h3_latent_continue import apply_latent_continue
-    info=source(plan,shot['id'],prompt);cfg=options(plan,shot)
+    info=motion_source if motion_source is not None else source(plan,shot['id'],prompt)
+    cfg=options(plan,shot)
     if shot['continuity']['mode'] in ('motion_guide','previous_latent'):
         from .handoff import apply_base
         out,result,head=apply_base(plan,shot,positive,latent,info,video_vae,audio_vae,cfg)

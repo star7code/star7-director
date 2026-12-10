@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import {timelineErrors,timelineLayout,changeTimelineDuration,keyframeTime,currentFrameAssets} from '../web/keyframe-timeline.mjs';
-assert.equal(keyframeTime(4.166666666666667),4.2);
-assert.equal(keyframeTime(7.1499999999999995),7.2);
+import {timelineErrors,timelineLayout,changeTimelineDuration,keyframeTime,currentFrameAssets,strengthGroups} from '../web/keyframe-timeline.mjs';
+assert.equal(keyframeTime(4.166666666666667),4.167);
+assert.equal(keyframeTime(7.1499999999999995),7.15);
 assert.equal(keyframeTime(.1+.2),.3);
 const shot={input_mode:'keyframes',duration:15,keyframes:{last:{source:'tail.png'}},keyframe_points:[{id:'middle',time_seconds:12,source:'middle.png'}]};
 changeTimelineDuration(shot,10);
@@ -90,3 +90,13 @@ console.log('PASS: endpoints always own the baseline; compressed endpoints fit; 
 const dense={duration:8,keyframe_points:[{id:'left',time_seconds:2},{id:'right',time_seconds:3.85}]};
 const denseLayout=timelineLayout(dense);assert.equal(rows(denseLayout).left,0);assert.equal(rows(denseLayout).right,0);noOverlap(denseLayout);
 console.log('PASS: cards 118.4px apart share a layer with a visible gap.');
+
+const imported={input_mode:'keyframes',duration:10+2/30,keyframe_points:[{id:'a',source:'a',time_seconds:.03},{id:'b',source:'b',time_seconds:5.12},{id:'c',source:'c',time_seconds:10}]};
+assert.deepEqual(strengthGroups({shots:[imported]}).middle.map(p=>p.id),['a','b','c']);
+imported.keyframe_points[0].time_seconds=0;
+imported.keyframe_points[2].time_seconds=imported.duration;
+const source=JSON.stringify(imported);
+assert.deepEqual(timelineLayout(imported).items.map(e=>[e.id,e.role,e.time]),[['a','first',0],['b',null,5.12],['c','last',imported.duration]]);
+assert.deepEqual(Object.values(strengthGroups({shots:[imported]})).map(rows=>rows.map(r=>r.id)),[['a'],['b'],['c']]);
+assert.deepEqual(timelineErrors(imported),[]);
+assert.equal(JSON.stringify(imported),source);

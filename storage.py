@@ -12,7 +12,15 @@ except ImportError:
 
 import threading
 MIGRATION_LOCK=threading.RLock()
-TABLES=('stages','outputs','base_aliases','retired_base_versions','films','output_versions')
+TABLES=('stages','outputs','base_aliases','retired_base_versions','films','output_versions','video_history')
+OUTPUT_FIELDS=('fingerprint','path','frame_count','post_json','base_version','parameter_fingerprint','handoff_version')
+OUTPUT_COLUMNS=','.join(OUTPUT_FIELDS)
+
+def _output_record(row):
+    record=dict(zip(OUTPUT_FIELDS,row))
+    post=record.pop('post_json')
+    record['post']=json.loads(post) if post else None
+    return record
 
 class Storage:
     def __init__(self,root):
@@ -30,6 +38,11 @@ class Storage:
         db.execute('CREATE TABLE IF NOT EXISTS retired_base_versions (project TEXT,shot TEXT,version TEXT,PRIMARY KEY(project,shot))')
         db.execute('CREATE TABLE IF NOT EXISTS films (project TEXT,filename TEXT,path TEXT,PRIMARY KEY(project,filename))')
         db.execute('CREATE TABLE IF NOT EXISTS output_versions (project TEXT,shot TEXT,version INTEGER,PRIMARY KEY(project,shot))')
+        db.execute("""CREATE TABLE IF NOT EXISTS video_history (
+            project TEXT, shot TEXT, fingerprint TEXT, path TEXT, frame_count INTEGER,
+            post_json TEXT, base_version TEXT, parameter_fingerprint TEXT, handoff_version TEXT,
+            created INTEGER, selected INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project,shot,path))""")
+        db.execute('CREATE UNIQUE INDEX IF NOT EXISTS selected_video ON video_history(project,shot) WHERE selected=1')
     def projects(self):
         return sorted(p.parent.name for p in (self.root/'projects').glob('*/index.sqlite3'))
     def _migrate_legacy(self):
@@ -206,15 +219,47 @@ class Storage:
     def base_alias_matches(self,project,shot,version,fingerprint):
         with self.db(project,create=False) as db:return db.execute('SELECT 1 FROM base_aliases WHERE project=? AND shot=? AND version=? AND fingerprint=?',(project,shot,version,fingerprint)).fetchone() is not None
     def output_history(self,project,shot,limit=4):
-        with self.db(project,create=False) as db:rows=db.execute('SELECT fingerprint,path,frame_count,post_json,base_version,parameter_fingerprint,handoff_version FROM outputs WHERE project=? AND shot=? ORDER BY created DESC,rowid DESC LIMIT ?',(project,shot,limit)).fetchall()
-        return [{'fingerprint':r[0],'path':r[1],'frame_count':r[2],'post':json.loads(r[3]) if r[3] else None,'base_version':r[4],'parameter_fingerprint':r[5],'handoff_version':r[6]} for r in rows]
+        # outputs remains the normal latest-result index; copied history rows retain
+        # versions which reused a fingerprint, and individually recovered old files.
+        with self.db(project,create=False) as db:
+            rows=db.execute(f"""SELECT {OUTPUT_COLUMNS},created,rowid AS ordinal,1 AS indexed
+                FROM outputs WHERE project=? AND shot=?
+                UNION ALL SELECT {OUTPUT_COLUMNS},created,rowid,0
+                FROM video_history h WHERE project=? AND shot=? AND NOT EXISTS (
+                    SELECT 1 FROM outputs o WHERE o.project=h.project AND o.shot=h.shot AND o.path=h.path)
+                ORDER BY created DESC,indexed DESC,ordinal DESC LIMIT ?""",
+                (project,shot,project,shot,-1 if limit is None else limit)).fetchall()
+        return [_output_record(row) for row in rows]
+
+    def select_output(self,project,shot,record,created):
+        with self.db(project) as db:
+            db.execute('UPDATE video_history SET selected=0 WHERE project=? AND shot=? AND selected=1',(project,shot))
+            values={**record,'post_json':json.dumps(record['post']) if record.get('post') is not None else None}
+            db.execute(f"""INSERT INTO video_history(project,shot,{OUTPUT_COLUMNS},created,selected)
+                VALUES (?,?,?,?,?,?,?,?,?,?,1)
+                ON CONFLICT(project,shot,path) DO UPDATE SET selected=1""",
+                (project,shot,*(values.get(key) for key in OUTPUT_FIELDS),created))
+
     def record_output(self,project,shot,fingerprint,path,frame_count,post=None,base_version=None,parameter_fingerprint=None,handoff_version=None):
         identifier(project);identifier(shot)
-        with self.db(project) as db:db.execute('INSERT OR REPLACE INTO outputs(project,shot,fingerprint,path,frame_count,post_json,base_version,parameter_fingerprint,handoff_version) VALUES (?,?,?,?,?,?,?,?,?)',(project,shot,fingerprint,path,frame_count,json.dumps(post) if post is not None else None,base_version,parameter_fingerprint,handoff_version))
+        with self.db(project) as db:
+            db.execute(f"""INSERT OR IGNORE INTO video_history(project,shot,{OUTPUT_COLUMNS},created)
+                SELECT project,shot,{OUTPUT_COLUMNS},created FROM outputs
+                WHERE project=? AND shot=? AND fingerprint=? AND path<>?""",(project,shot,fingerprint,path))
+            db.execute('UPDATE video_history SET selected=0 WHERE project=? AND shot=? AND selected=1',(project,shot))
+            db.execute(f'INSERT OR REPLACE INTO outputs(project,shot,{OUTPUT_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)',
+                       (project,shot,fingerprint,path,frame_count,json.dumps(post) if post is not None else None,base_version,parameter_fingerprint,handoff_version))
+
     def latest_output(self,project,shot):
-        with self.db(project,create=False) as db:row=db.execute('SELECT fingerprint,path,frame_count,post_json,base_version,parameter_fingerprint,handoff_version FROM outputs WHERE project=? AND shot=? ORDER BY created DESC,rowid DESC LIMIT 1',(identifier(project),identifier(shot))).fetchone()
-        if not row:return None
-        return {'fingerprint':row[0],'path':row[1],'frame_count':row[2],'post':json.loads(row[3]) if row[3] else None,'base_version':row[4],'parameter_fingerprint':row[5],'handoff_version':row[6]}
+        args=(identifier(project),identifier(shot))
+        with self.db(project,create=False) as db:
+            row=db.execute(f"""SELECT {OUTPUT_COLUMNS},0 AS selected,created,rowid AS ordinal FROM outputs WHERE project=? AND shot=?
+                UNION ALL SELECT {OUTPUT_COLUMNS},selected,created,rowid FROM video_history WHERE project=? AND shot=? AND selected=1
+                ORDER BY selected DESC,created DESC,ordinal DESC LIMIT 1""",(*args,*args)).fetchone()
+        if row:
+            record=_output_record(row)
+            if row[len(OUTPUT_FIELDS)]:record['restored']=True
+            return record
     def record_film(self,project,path):
         identifier(project);path=Path(path)
         with self.db(project) as db:db.execute('INSERT OR REPLACE INTO films VALUES (?,?,?)',(project,path.name,str(path)))

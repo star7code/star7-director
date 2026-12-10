@@ -118,7 +118,8 @@ class Tests(unittest.TestCase):
   from comfy.nested_tensor import NestedTensor
   p=plan();store=rt.Storage(self.root)
   latent={'samples':NestedTensor((torch.zeros(1,24,82,2,2),torch.zeros(1,32,2,600)))}
-  v=store.save_latent('film','a','base','fp',latent);final=store.save_latent('film','a','final','fp',latent)
+  v=store.save_latent('film','a','base','fp',latent)
+  final=store.save_latent('film','a','final','fp',{**latent,h.EXPORT:{'trim_frames':0,'native_end':264,'frame_count':264,'base_version':v}})
   store.record_output('film','a','fp','fixture.mp4',264,post={'hd':True},base_version=v,handoff_version=final)
   with patch.object(rt.Storage,'load_latent',side_effect=AssertionError('Preflight must only read metadata')):h.check_request(p,'b',{})
   p['runtime']={'scope':'process'}

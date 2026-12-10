@@ -249,6 +249,10 @@
   "604": {
     "class_type": "Star7DirectorComplete",
     "inputs": {
+      "base_cache_version": [
+        "602",
+        1
+      ],
       "shot_id": [
         "601",
         8

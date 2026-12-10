@@ -51,18 +51,17 @@ class Tests(unittest.TestCase):
  def test_broadcast_masks_preserve_singleton_axes(self):
   mask=torch.ones(1,1,2,1,134);out=hd._tile_video_mask(mask,(1,24,2,76,134),(10,40,34,84));self.assertEqual(tuple(out.shape),(1,1,2,1,50))
   with self.assertRaisesRegex(RuntimeError,'full canvas'):hd._tile_video_mask(torch.ones(1,1,2,76,133),(1,24,2,76,134),(0,76,0,42))
- def test_source_frame_budget_keeps_decoder_guard_without_extra_chunk(self):
+ def test_native_budget_covers_only_prefix_and_delivery_even_with_a_successor(self):
   plan={'schema_version':'1.0','id':'budget','assets':[],'shots':[{'id':'a','duration':11,'prompt':'garden'},{'id':'b','duration':12,'prompt':'continue','continuity':{'mode':'motion_guide','source_shot':'a'}}]}
-  self.assertEqual(rt.current_shot(plan,'a')[1],277);self.assertEqual(rt.current_shot(plan,'b')[1],328)
+  self.assertEqual(rt.current_shot(plan,'a')[1],277);self.assertEqual(rt.current_shot(plan,'b')[1],311)
   for context in (5,22,39,56):
    plan['continuity_settings']={'context_frames':context}
    plan['shots'].append({'id':'c','duration':1,'prompt':'continue','continuity':{'mode':'motion_guide','source_shot':'b'}})
    for count in range(max(24,context),721):
     plan['shots'][0]['duration']=count/24;total=rt.current_shot(plan,'a')[1]
-    layout=handoff.window(total,0,count,context);self.assertEqual(layout['guide_end']-layout['guide_frames']+layout['trim_frames'],count)
+    self.assertEqual(total,count+(5-count)%17)
     plan['shots'][1]['duration']=count/24;total=rt.current_shot(plan,'b')[1]
-    for head in range(max(context,22),max(context,22)+17):
-     layout=handoff.window(total,head,count,context);self.assertEqual(layout['guide_end']-layout['guide_frames']+layout['trim_frames'],head+count)
+    self.assertEqual(total,count+context+(5-count-context)%17)
    plan['shots'].pop()
  def test_cpu_validation_rejects_nonfinite_strided_frames(self):
   for dtype in (torch.float16,torch.float32,torch.float64,torch.bfloat16):

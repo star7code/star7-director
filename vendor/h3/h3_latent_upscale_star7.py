@@ -876,9 +876,14 @@ def _add_hd_endpoint_guides(positive, latent, context):
         ))[0]
         applied.append("last")
     for point in context.get("keyframe_points", []):
-        positive = _unpack(MiniMaxH3AddGuide.execute(
-            positive, latent, point["frame_idx"], vae=video_vae, image=point["image"]
-        ))[0]
+        percent = point.get("strength", 100)
+        if percent == 100:
+            positive = _unpack(MiniMaxH3AddGuide.execute(
+                positive, latent, point["frame_idx"], vae=video_vae, image=point["image"]
+            ))[0]
+        else:
+            from ...keyframe_strength import add_guide
+            positive = add_guide(positive, latent, point["frame_idx"], video_vae, point["image"], percent)
         applied.append("keyframe")
     return positive, "+".join(applied)
 

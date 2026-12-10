@@ -4,6 +4,12 @@ import json
 import math
 import re
 from pathlib import Path
+try:
+    from . import drive_audio
+    from .keyframe_strength import strength,validate_strength
+except ImportError:
+    import drive_audio
+    from keyframe_strength import strength,validate_strength
 
 try:
     from .reference_size import normalize as reference_limits
@@ -115,10 +121,14 @@ def validate(plan):
         if not isinstance(shot.get('references',[]),list) or not all(isinstance(v,str) for v in shot.get('references',[])): raise ValueError('镜头引用必须是文字列表')
         if shot.get('input_mode','reference') not in ('reference','keyframes'):raise ValueError('无效镜头输入模式')
         validate_points(shot)
+        if 'drive_audio' in shot:
+            drive_audio.validate(shot['drive_audio'])
         if 'keyframe_motion' in shot and type(shot['keyframe_motion']) is not bool:raise ValueError('上段尾部运动引导必须为开关值')
         if shot.get('keyframe_motion') and shot.get('input_mode')=='keyframes' and not shot_ids:raise ValueError('首个镜头没有上段可用于运动引导')
         endpoints=shot.get('keyframes',{})
         if not isinstance(endpoints,dict) or any(k not in ('first','last') or not isinstance(v,dict) or not (isinstance(v.get('source'),str) or k=='first' and v.get('from_previous') is True) for k,v in endpoints.items()):raise ValueError('首尾帧必须是图片素材或上段尾帧设置')
+        for endpoint in endpoints.values():
+            validate_strength(endpoint)
         if endpoints.get('first',{}).get('from_previous') and not shot_ids:raise ValueError('首个镜头没有上段视频，不能使用上段尾帧')
         if not isinstance(shot.get('post',{}),dict): raise ValueError('后处理设置必须是对象')
         if any(not isinstance(v,bool) for k,v in shot.get('post',{}).items() if k in ('hd','face')): raise ValueError('二采和修脸开关必须是 true 或 false')
@@ -284,7 +294,19 @@ def _compile_shot(plan, shot_id, parameter_payload=False):
     if plan.get('prompt_options',{}).get('no_background_music',False):
         prompt=re.sub(r'(?mis)^\s*non_diegetic_music\s*:.*?(?=^\s*[a-z_]+\s*:|\Z)', '', prompt).rstrip()+'\nnon_diegetic_music:\nN/A'
     fingerprint_shot={k:v for k,v in shot.items() if k not in ('seed_control','next_seed')}
+    driving=drive_audio.active(shot)
+    if driving:
+        fingerprint_shot['drive_audio']=driving
+    else:
+        fingerprint_shot.pop('drive_audio',None)
     if smart and shot.get('keyframe_motion'):fingerprint_shot['keyframes']=keyframes
+    # A stored 100% and a legacy frame with no setting use identical conditioning.
+    def canonical_frame(frame):
+        return {k:v for k,v in frame.items() if k!='strength' or v!=100}
+    if smart and 'keyframes' in fingerprint_shot:
+        fingerprint_shot['keyframes']={k:canonical_frame(v) for k,v in fingerprint_shot['keyframes'].items()}
+    if smart and 'keyframe_points' in fingerprint_shot:
+        fingerprint_shot['keyframe_points']=[canonical_frame(frame) for frame in fingerprint_shot['keyframe_points']]
     fingerprint_shot['prompt']=original_prompt
     # Hash the effective flag, preserving old per-shot fingerprints while
     # global settings take precedence over legacy values.
@@ -316,6 +338,10 @@ def _compile_shot(plan, shot_id, parameter_payload=False):
     if not continuity_reference and any(is_tail_reference(mention_name(m)) for m in MENTION.finditer(prompt)):payload['tail_marker_passthrough']=1
     if continuity_reference:payload['tail_reference']={'version':3 if reference_mode=='selected_frame' else 2,**{k:v for k,v in continuity_reference.items() if k!='token'}}
     points=active_points(shot)
+    if smart and shot.get('keyframe_points'):
+        payload['keyframe_timeline_precision']=3
+    if smart and any(0 < strength(frame) < 100 for frame in (*keyframes.values(), *points)):
+        payload['keyframe_strength_recipe']=3
     if media['image'] or media['video'] or continuity_reference or keyframes or points:
         sizes=reference_limits(plan.get('reference_size'));payload['reference_size']={'mode':sizes['mode'],**{k:v for k,v in sizes.items() if ((media['image'] or continuity_reference or keyframes or points) and k.startswith('image_') or media['video'] and k.startswith('video_')) and (k.endswith('_mp') if sizes['mode']=='megapixels' else k.endswith('_long_edge'))}}
     if shot.get('continuity',{}).get('mode','independent') in ('previous_latent','motion_guide','motion_redraw'):
@@ -325,7 +351,8 @@ def _compile_shot(plan, shot_id, parameter_payload=False):
     if parameter_payload:return payload
     fingerprint=hashlib.sha256(json.dumps(payload,ensure_ascii=False,sort_keys=True,allow_nan=False).encode()).hexdigest()
     return {"id":shot_id,"prompt":prompt,"duration":shot.get("duration",5),"seed":shot.get("seed",0),
-            "keyframe_media":[{'type':'image',**m} for m in [*keyframes.values(),*points] if m.get('source') and not m.get('from_previous')],"keyframes":keyframes,"keyframe_points":points,"continuity":shot.get("continuity",{"mode":"independent"}),"media":media,"labels":labels,"fingerprint":fingerprint,**({'continuity_reference':continuity_reference} if continuity_reference else {})}
+            **({'drive_audio':driving} if driving else {}),
+            "keyframe_media":[{'type':'image',**m} for m in [*keyframes.values(),*points] if strength(m) and m.get('source') and not m.get('from_previous')],"keyframes":keyframes,"keyframe_points":points,"continuity":shot.get("continuity",{"mode":"independent"}),"media":media,"labels":labels,"fingerprint":fingerprint,**({'continuity_reference':continuity_reference} if continuity_reference else {})}
 
 def compile_plan(plan):
     validate(plan)
@@ -350,7 +377,7 @@ def preflight(plan, input_root):
     root=Path(input_root).resolve()
     errors=[]
     for shot in compile_plan(plan):
-        for values in [*shot["media"].values(),shot.get("keyframe_media",[])]:
+        for values in [*shot["media"].values(),shot.get("keyframe_media",[]),drive_audio.media(shot)]:
             for item in values:
                 if item.get('from_previous'):continue
                 source=item['source']
@@ -377,6 +404,10 @@ def preflight(plan, input_root):
                                 streams=container.streams.audio if item['type']=='audio' else container.streams.video
                                 if not streams:raise ValueError('缺少对应媒体流')
                                 if container.duration is not None and float(item.get('start_seconds',0))>=container.duration/av.time_base:raise ValueError('参考片段起点超出素材长度')
+                                if item.get('asset_id')=='驱动音频':
+                                    stream=streams[0]
+                                    length=float(stream.duration*stream.time_base) if stream.duration is not None else float(container.duration/av.time_base) if container.duration is not None else None
+                                    if length is not None and item['end_seconds']>length+.05:raise ValueError('驱动音频结束时间超出素材长度')
                     except Exception as error:problem='媒体不可读取或片段无效：'+str(error)
                 if problem:errors.append({'shot':shot['id'],'asset':item['asset_id'],'source':item['source'],'reason':problem})
     return errors

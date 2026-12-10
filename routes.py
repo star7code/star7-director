@@ -1,3 +1,4 @@
+import asyncio
 import json
 from aiohttp import web
 from server import PromptServer
@@ -141,7 +142,10 @@ async def project_status(request):
             try:
                 base,_=Star7DirectorBaseCache().find_for_process(plan,shot['id'],pipeline)
             except (ValueError,TypeError,KeyError,OSError) as error:problem=problem or str(error)
-            reason='缓存已清除，请重新生成当前镜头以建立缓存，再执行二采／人脸修复' if not base and store.cache_was_cleared(plan['id'],shot['id']) else '没有与当前参数匹配的基础缓存，请先生成当前镜头'
+            if record and record.get('restored'):
+                reason='恢复的视频没有与当前参数匹配的一采缓存'
+            else:
+                reason='缓存已清除，请重新生成当前镜头以建立缓存，再执行二采／人脸修复' if not base and store.cache_was_cleared(plan['id'],shot['id']) else '没有与当前参数匹配的基础缓存，请先生成当前镜头'
             result[shot['id']]={'complete':valid,'batch_complete':batch_valid,'stale':has_output and not batch_valid,'parameters_changed':has_output and not valid,'preserves_post':has_output and batch_valid and not valid,'frames':record['frame_count'] if record else None,'has_output':has_output,'base_available':base is not None,'base_reason':problem or ('' if base else reason)}
             process_problem=problem or ('' if base else reason)
             if base and shot.get('post',{}).get('hd'):
@@ -179,6 +183,26 @@ async def shot_result(request):
         info=finished_info(record,store,pid,sid)
         return web.json_response({'url':'/view?'+urllib.parse.urlencode({'filename':relative.name,'subfolder':str(relative.parent).replace('\\','/'),'type':'output'}),'filename':path.name,'frames':record['frame_count'],**info,'download_url':'/star7/director/download-shot/'+urllib.parse.quote(pid)+'/'+urllib.parse.quote(sid)})
     except (ValueError,OSError) as e:return web.json_response({'error':str(e)},status=400)
+
+@PromptServer.instance.routes.get('/star7/director/history/{pid}/{sid}')
+async def shot_history(request):
+    from .video_history import versions
+    try:
+        rows=await asyncio.to_thread(versions,Storage(DATA),folder_paths.get_output_directory(),
+                                    request.match_info['pid'],request.match_info['sid'])
+        return web.json_response({'versions':[info for info,_ in rows]})
+    except (ValueError,TypeError,OSError) as e:return web.json_response({'error':str(e)},status=400)
+
+@PromptServer.instance.routes.post('/star7/director/history/{pid}/{sid}/restore')
+async def restore_shot_history(request):
+    from .video_history import restore
+    try:
+        body=await request.json()
+        info=await asyncio.to_thread(restore,Storage(DATA),folder_paths.get_output_directory(),
+                                    request.match_info['pid'],request.match_info['sid'],body['version'])
+        return web.json_response(info)
+    except FileNotFoundError as e:return web.json_response({'error':str(e)},status=404)
+    except (ValueError,KeyError,TypeError,OSError,IndexError) as e:return web.json_response({'error':str(e)},status=400)
 
 @PromptServer.instance.routes.post('/star7/director/validate-pipeline')
 async def validate_pipeline(request):

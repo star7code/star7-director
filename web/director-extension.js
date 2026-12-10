@@ -1,3 +1,4 @@
+import {randomUUID} from './random-id.mjs';
 import {createResultDelivery} from './result-delivery.mjs?v=20261014-fresh-base1';
 import {createPreviewRecovery} from './preview-recovery.mjs?v=20261014-queue-changes1';
 import {createBatchClient} from './batch-client.mjs?v=20261014-lifecycle2';
@@ -7,7 +8,7 @@ import {messageData} from './message-data.mjs?v=20261014-queue-changes1';
 const PARAMETERS=new Set(['MiniMaxH3ChunkEnhancedLoaderStar7','CLIPLoader','VAELoader','LoraLoaderModelOnly','MiniMaxH3SigmaShift','MiniMaxH3ActivationChunkStar7','Star7VedaSparseAttention','KSamplerSelect','BasicScheduler','MiniMaxH3OneClickHDStar7','MiniMaxH3FaceRefineLatentStar7']);
 // A closed tab is not a reusable workflow handle. Give each project read its
 // own snapshot; never retain frontend workflow objects across tab deletion.
-async function loadProjectWorkflow(item){const snapshot=structuredClone(item.workflow);snapshot.id=crypto.randomUUID();await app.loadGraphData(snapshot,true,false,'Star7-'+item.plan.id+'.json');}
+async function loadProjectWorkflow(item){const snapshot=structuredClone(item.workflow);snapshot.id=randomUUID();await app.loadGraphData(snapshot,true,false,'Star7-'+item.plan.id+'.json');}
 async function jsonRequest(url,body){const response=await api.fetchApi(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const value=await response.json();if(!response.ok)throw Error(value.error||'请求失败');return value}
 function fields(graph){return graph._nodes.filter(n=>PARAMETERS.has(n.comfyClass)).flatMap(n=>(n.widgets||[]).filter(w=>['combo','number','toggle'].includes(w.type)&&!n.inputs?.some(i=>i.widget?.name===w.name&&i.link!=null)).map(w=>({nodeId:n.id,classType:n.comfyClass,name:w.name,label:(n.title||n.comfyClass)+' · '+w.name,value:w.value,choices:Array.isArray(w.options?.values)?w.options.values:null})));}
 async function waitPrompt(id){
@@ -33,7 +34,7 @@ function mount(owner,libraryMode=false,dialog=null){
  const downloadVideo=(url,name)=>{const a=document.createElement('a');a.href=url+(url.includes('?')?'&':'?')+new URLSearchParams({name});a.download=name;a.click()};
  const graph=owner.graph,isDesk=owner.comfyClass==='Star7DirectorDesk';let disposed=false,reloadVersion=0,dom=null;
  const attached=()=>!disposed&&owner.graph===graph&&graph.getNodeById(owner.id)===owner;
- const frame=document.createElement('iframe');frame.src=new URL('./index.html?v=20261019-gpu-encode1&mode='+(libraryMode?'library':isDesk?'desk':'legacy'),import.meta.url).href;frame.style.cssText='display:block;width:100%;height:100%;border:0;min-width:0;border-radius:10px;background:#111317';
+ const frame=document.createElement('iframe');frame.src=new URL('./index.html?v=20261203-audio-click&mode='+(libraryMode?'library':isDesk?'desk':'legacy'),import.meta.url).href;frame.style.cssText='display:block;width:100%;height:100%;border:0;min-width:0;border-radius:10px;background:#111317';
  const host=document.createElement('div');host.style.cssText='width:100%;height:100%;min-width:0;overflow:hidden;pointer-events:auto;';host.append(frame);
  const widget=hideJSON(owner,libraryMode?'library_json':'project_json');let running=false,stop=false,livePlan=null,activeRun=null,executingOwner=false,exporting=false,serverOwned=false,batchRunId=null;const revisions=new Map();const seenSeeds=new Map(),progressSignatures=new Map();let projectSaveChain=Promise.resolve();
  const send=(type,extra)=>{if(attached())frame.contentWindow?.postMessage(messageData({type,...extra}),location.origin)};
@@ -84,9 +85,9 @@ function mount(owner,libraryMode=false,dialog=null){
      send('star7-director-project-reply',{requestId:data.requestId,result:{message:'项目包已导出，包含工作流、设置和素材。'}});return;
     }
     if(data.action==='activate'){
-     send('star7-director-project-reply',{requestId:data.requestId,result:{ok:true}});
      if(data.item.workflow?.nodes?.length)await loadProjectWorkflow(data.item);
      else{widget.value=JSON.stringify(data.item.plan);syncLibrary(data.item.plan);livePlan=null;await reload()}
+     send('star7-director-project-reply',{requestId:data.requestId,result:{ok:true}});
      return;
     }
     const value={...data.body};if(value.plan&&value.plan.id===JSON.parse(widget.value).id)value.plan=withLibrary(owner,value.plan);
@@ -99,7 +100,7 @@ function mount(owner,libraryMode=false,dialog=null){
      if(current.id===result.plan.id){remap(current);current.media_aliases={...current.media_aliases,...result.plan.media_aliases};widget.value=JSON.stringify(current);syncLibrary(current);send('star7-director-project-media',{projectId:current.id,map:result.media_map,aliases:current.media_aliases})}
     }
     send('star7-director-project-reply',{requestId:data.requestId,result});
-   }catch(error){send('star7-director-project-reply',{requestId:data.requestId,error:error.message})}};
+   }catch(error){send('star7-director-project-reply',{requestId:data.requestId,error:error.message});if(data.action==='activate')progress('项目读取失败：'+error.message,false,true)}};
    projectSaveChain=projectSaveChain.then(work,work);return;
   }
   if(data?.type==='star7-director-plan'){

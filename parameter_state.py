@@ -130,6 +130,7 @@ def editable_inputs(value):
             if frame.get('from_previous'):
                 frames[slot]={'from_previous':True,'source_shot':value.get('first_from_previous')}
             elif frame.get('source'):frames[slot]={'source':frame['source']}
+            if slot in frames and frame.get('strength',100)!=100:frames[slot]['strength']=frame['strength']
     assets={}
     def selected_media(item):
         result={k:item[k] for k in ('type','source') if k in item}
@@ -150,7 +151,8 @@ def editable_inputs(value):
                                 'inject_description':injects_image_description(card,smart),
                                 'voice_id':card.get('voice_id') or None}
     return {'duration':shot.get('duration',5),'seed':shot.get('seed',0),'prompt':shot.get('prompt',''),
-            'input_mode':'keyframes' if smart else 'reference','continuity':continuity,'keyframes':frames,'keyframe_points':[{k:p[k] for k in ('source','time_seconds') if k in p} for p in sorted(shot.get('keyframe_points',[]),key=lambda p:p['time_seconds'])] if smart else [],
+            'drive_audio':shot.get('drive_audio'),
+            'input_mode':'keyframes' if smart else 'reference','continuity':continuity,'keyframes':frames,'keyframe_points':[{k:p[k] for k in ('source','time_seconds','strength') if k in p and (k!='strength' or p[k]!=100)} for p in sorted(shot.get('keyframe_points',[]),key=lambda p:p['time_seconds'])] if smart else [],
             'references':sorted(shot.get('references') or []),'assets':assets,'drift_control':value.get('drift_control') or None,
             'post':{'hd':bool(post.get('hd')),'face':bool(post.get('face')),
                     'face_count':post.get('face_count',value.get('generation',{}).get('395',{}).get('face_count',1)) if post.get('face') else None},
@@ -167,6 +169,13 @@ def visible_changes(old,new,names=None):
             add('shot.'+key,label,str(before[key])+suffix,str(after[key])+suffix)
     if before['prompt']!=after['prompt']:
         add('shot.prompt','提示词','原提示词','提示词内容已修改')
+    if before['drive_audio']!=after['drive_audio']:
+        def describe_drive(clip):
+            if not clip:return '未启用'
+            return f"{clip['start_seconds']:g}–{clip['end_seconds']:g} 秒 · {clip['speed_percent']:g}%"
+        a,b=before['drive_audio'],after['drive_audio']
+        add('shot.drive_audio','驱动音频',describe_drive(a),
+            '已更换音频 · '+describe_drive(b) if a and b and a.get('source')!=b.get('source') else describe_drive(b))
     mode_changed=before['input_mode']!=after['input_mode']
     if mode_changed:
         labels={'reference':'参考模式','keyframes':'智能关键帧模式'}
@@ -182,9 +191,12 @@ def visible_changes(old,new,names=None):
         if a==b or mode_changed and not (a or b):continue
         def describe(frame):
             return '未设置' if not frame else '使用上段视频尾帧' if frame.get('from_previous') else '已指定图片'
-        add('shot.keyframes.'+slot,label,describe(a),'已更换图片' if a and b and a.get('source') and b.get('source') else describe(b))
+        if a and b and a.get('strength',100)!=b.get('strength',100):
+            add('shot.keyframes.'+slot,label+'强度',f"{a.get('strength',100)}%",f"{b.get('strength',100)}%")
+            a={k:v for k,v in a.items() if k!='strength'};b={k:v for k,v in b.items() if k!='strength'}
+        if a!=b:add('shot.keyframes.'+slot,label,describe(a),'已更换图片' if a and b and a.get('source') and b.get('source') else describe(b))
     if before.get('keyframe_points')!=after.get('keyframe_points'):
-        add('shot.keyframe_points','关键帧时间／图片','原关键帧设置','关键帧设置已修改')
+        add('shot.keyframe_points','关键帧时间／图片／强度','原关键帧设置','关键帧设置已修改')
     if not mode_changed:
         if before['references']!=after['references']:
             add('shot.references','素材引用','原引用列表','引用列表已修改')

@@ -133,14 +133,14 @@ def approved_pin(plan,shot):
     return None
 
 def approved_reference(plan,shot,source):
-    """Only a live single-shot batch may use its selected finished artifact.
+    """Only the currently executing request may use its selected finished artifact.
 
     This does not declare the old output up to date or relax base-cache checks.
     """
     runtime=plan.get('runtime',{})
     with LOCK:
         r=RUNS.get(runtime.get('batch_id'))
-        if r and r['status']=='running' and r['scope'] in ('one','all','selected') and r['project_id']==plan['id'] and r['active_shot_id']==shot and r['nonce']==runtime.get('request_nonce'):
+        if r and r['status']=='running' and r['project_id']==plan['id'] and r['active_shot_id']==shot and r['nonce']==runtime.get('request_nonce'):
             return copy.deepcopy(r.get('reference_pins',{}).get(source))
     return None
 
@@ -207,11 +207,9 @@ def prompt_for(run,shot,action,first_pass=False):
     if first_pass:
         next(s for s in plan['shots'] if s['id']==shot)['post']={'hd':False,'face':False}
         plan['runtime']['intermediate_pass']=True
-    if run['scope'] in ('one','all','selected'):
-        current=next(s for s in plan['shots'] if s['id']==shot)
-        continuity=current.get('continuity',{})
-        sid=continuity.get('source_shot') if current.get('input_mode','reference')=='reference' and continuity.get('mode','independent')!='independent' else None
-        record=Storage(data_root()).latest_output(plan['id'],sid) if sid else None
+    sid=dependency_source(plan,shot)
+    if sid:
+        record=Storage(data_root()).latest_output(plan['id'],sid)
         if record:
             run.setdefault('reference_pins',{})[sid]=copy.deepcopy(record)
             if not output_matches(plan,sid,p,record):
@@ -292,7 +290,12 @@ async def execute(run):
                 run['results'][sid]={'path':record['path'],'post':record.get('post'),'frames':record['frame_count']}
                 run['retained']+=1;update(run,position=index+1,message='保留已有成品：'+sid)
             else:
-                row,_=(Star7DirectorBaseCache().find_for_process if run['scope']=='process' else Star7DirectorBaseCache().find)(run['plan'],sid,run['prepared']['output'])
+                cache=Star7DirectorBaseCache()
+                if run['scope']=='all' and record and record.get('restored'):
+                    row,_=cache.find_for_process(run['plan'],sid,run['prepared']['output'],allow_legacy_motion=False)
+                else:
+                    find=cache.find_for_process if run['scope']=='process' else cache.find
+                    row,_=find(run['plan'],sid,run['prepared']['output'])
                 post=shot.get('post',{});action='process' if run['scope']=='process' or run['scope']=='all' and row and (post.get('hd') or post.get('face')) else 'one' if run['scope'] in ('one','selected') else 'all'
                 from .handoff import check_request
                 check_request(run['plan'],sid,run['prepared']['output'],processing=action=='process')
