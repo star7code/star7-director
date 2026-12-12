@@ -28,11 +28,12 @@ async function readWaveform(url,signal) {
  return peaks.map(peak=>peak/max);
 }
 
-export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChange,upload,mediaURL,notice}) {
+export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChange,onMatchDuration,upload,mediaURL,notice}) {
  const field=name=>root.querySelector('[data-drive="'+name+'"]');
  const toggle=field('enabled'),file=field('file'),importButton=field('import'),play=field('play');
  const editor=field('editor'),track=field('track'),canvas=track.querySelector('canvas'),playhead=field('playhead');
  const start=field('start'),end=field('end'),speed=field('speed'),audio=field('audio');
+ const match=field('match');
  const formatTime=value=>Number(value.toFixed(3)).toString();
  const seconds=value=>formatTime(value)+' 秒';
  const clamp=(value,min,max)=>Math.min(max,Math.max(min,value));
@@ -139,6 +140,7 @@ export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChang
   timing.textContent=formatTime(selected)+' / '+seconds(total);
   timing.title='选中（变速后） '+seconds(selected)+' · 完整音频 '+seconds(total);
   timing.setAttribute('aria-label',timing.title);
+  match.title='将当前分镜设为 '+seconds(selected);
  }
  function render() {
   const shot=getShot(),clip=shot?.drive_audio,enabled=!!clip?.enabled;
@@ -166,6 +168,7 @@ export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChang
   showWaveform(enabled?source:null);
   if(!enabled)return;
   speed.disabled=!canEdit();
+  match.disabled=loading||!canEdit();
   if(document.activeElement!==speed)speed.value=String(clip.speed_percent);
   showSelection(drag?.clip||clip);
  }
@@ -276,6 +279,12 @@ export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChang
  };
  speed.onblur=()=>{if(shownClip)showSelection(shownClip)};
  importButton.onclick=()=>file.click();
+ function matchDuration(){
+  const shot=getShot(),clip=shot?.drive_audio;
+  if(!clip?.enabled||loading||drag||!canEdit())return false;
+  return onMatchDuration(driveAudioRange(clip,shot.duration).selected);
+ }
+ match.onclick=matchDuration;
  async function importFile(selected){
   const shot=getShot(),project=getProject();
   if(Object.prototype.toString.call(selected)!=='[object File]'||!shot||loading||!canEdit())return false;
@@ -293,6 +302,31 @@ export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChang
   file.value='';
   return importFile(selected);
  };
+ for(const zone of [root.querySelector('.shot-audio-options'),editor]){
+  zone.title='拖入音频文件即可导入或更换';
+  zone.ondragover=event=>{
+   if(!event.dataTransfer.types.includes('Files'))return;
+   event.preventDefault();
+   event.stopPropagation();
+   const ready=canEdit()&&!loading;
+   event.dataTransfer.dropEffect=ready?'copy':'none';
+   zone.classList.toggle('audio-hover',ready);
+  };
+  zone.ondragleave=event=>{
+   if(!zone.contains(event.relatedTarget))zone.classList.remove('audio-hover');
+  };
+  zone.ondrop=event=>{
+   event.preventDefault();
+   event.stopPropagation();
+   zone.classList.remove('audio-hover');
+   const files=event.dataTransfer.files;
+   if(files.length!==1||!file.accept.split(',').some(ext=>files[0].name.toLowerCase().endsWith(ext))){
+    notice('请拖入一个音频文件（WAV、MP3、FLAC、OGG 或 M4A）。',true);
+    return;
+   }
+   return importFile(files[0]);
+  };
+ }
  async function playSelection(){
   if(playing)return true;
   const clip=shownClip;
@@ -323,7 +357,7 @@ export function mountDriveAudio(root,{getShot,getProject,hasShot,canEdit,onChang
     speedPercent:clip.speed_percent,selectedSeconds:range.selected,totalSeconds:sourceDuration(clip),
     playheadSeconds:position,playing};
   },
-  importFile,setSelection,moveSelection,seek,setSpeed,play:playSelection,pause:stop,
+  importFile,setSelection,moveSelection,seek,setSpeed,matchDuration,play:playSelection,pause:stop,
   setEnabled(enabled){
    const clip=getShot()?.drive_audio;
    return !!clip&&typeof enabled==='boolean'&&change({...clip,enabled});

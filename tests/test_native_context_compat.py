@@ -24,6 +24,7 @@ class NativeContextTests(unittest.TestCase):
         base = type('Base', (), {'extra_conds': lambda self, **kwargs: {}})
         environment = {
             'Base': base,
+            'MiniMaxH3Payload': lambda value: value,
             'comfy': SimpleNamespace(conds=SimpleNamespace(CONDConstant=lambda value: value)),
         }
         fixture = ast.ClassDef(name='Native', bases=[ast.Name(id='Base', ctx=ast.Load())],

@@ -42,7 +42,14 @@ class Tests(unittest.TestCase):
    self.assertEqual(db.latest_output(copyplan['id'],'a')['path'],str(video));self.assertFalse(list(store.folder(copyplan['id']).rglob('*.mp4')))
    changed=store.rename(copyplan['id'],'Renamed');self.assertEqual(changed['plan']['title'],'Renamed');self.assertEqual(len(store.listing()),2)
    caches=importlib.import_module(pkg.__name__+'.cache_management');caches.clear(root,'source','selected_checkpoints',project_ids=[copyplan['id']]);self.assertEqual(db.stages(copyplan['id']),[]);self.assertTrue(db.stages('source'));self.assertEqual(video.read_bytes(),b'finished-video')
-   store.delete(copyplan['id']);self.assertEqual(len(store.listing()),1);self.assertEqual(video.read_bytes(),b'finished-video');self.assertTrue(db.latest_output('source','a'));self.assertTrue(rt.Star7DirectorBaseCache().find(managed,'a',{})[0]);self.assertTrue(list((root/'project-trash').iterdir()))
+   for name in ('cache', 'previews'):
+    artifact=store.folder(copyplan['id'])/name/'a'/'artifact';artifact.parent.mkdir(parents=True,exist_ok=True);artifact.write_bytes(b'generated')
+   store.delete(copyplan['id'])
+   self.assertFalse(store.folder(copyplan['id']).exists())
+   self.assertFalse((root/'project-trash').exists())
+   self.assertTrue(im.is_file())
+   with self.assertRaises(ValueError):store.save(copyplan,{})
+   self.assertEqual(len(store.listing()),1);self.assertEqual(video.read_bytes(),b'finished-video');self.assertTrue(db.latest_output('source','a'));self.assertTrue(rt.Star7DirectorBaseCache().find(managed,'a',{})[0])
  def test_new_project_is_empty_and_has_unique_id(self):
   with tempfile.TemporaryDirectory(dir=ROOT/'tests') as tmp,patch.object(store,'data_root',return_value=Path(tmp)):
    p={'schema_version':'1.0','id':'old','title':'Old','shot_sequence':88,'assets':[],'shots':[{'id':'a','duration':2,'prompt':'story'}]}

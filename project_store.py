@@ -8,6 +8,7 @@ from .core import validate,identifier
 from .packages import workflow_plan
 
 LOCK=threading.RLock()
+_deleted=set()
 def stamp():return datetime.now(timezone(timedelta(hours=8))).strftime('%Y%m%d-%H%M%S')
 def folder(pid):return data_root()/'projects'/identifier(pid)
 def atomic(path,value):
@@ -69,6 +70,17 @@ def own_media(plan):
         visit(shot.get('drive_audio'),'drive-audio/'+shot['id'])
     if aliases:plan['media_aliases']=aliases
     return mappings
+
+def save_state(plan):
+    """Localize API uploads before storing the execution state."""
+    validate(plan)
+    with LOCK:
+        if plan['id'] in _deleted:
+            raise ValueError('项目已删除')
+        mappings=own_media(plan)
+        plan['assets_owned']=True
+        Storage(data_root()).save_project(plan)
+        return mappings
 def migrate_cache(pid):
     store=Storage(data_root());target=folder(pid)/'cache';target.mkdir(parents=True,exist_ok=True)
     for row in store.stages(pid):
@@ -85,7 +97,9 @@ def migrate_cache(pid):
 def save(plan,workflow,manual=False):
     validate(plan)
     with LOCK:
-        plan=copy.deepcopy(plan);plan.pop('runtime',None);pid=identifier(plan['id'])
+        plan=copy.deepcopy(plan);plan.pop('runtime',None);plan['assets_owned']=True;pid=identifier(plan['id'])
+        if pid in _deleted:
+            raise ValueError('项目已删除，请使用另存为新建项目')
         maps=own_media(plan);flow=workflow_plan(workflow,plan)
         saved=datetime.now(timezone.utc).isoformat();old_path=folder(pid)/'project.json'
         if old_path.is_file():
@@ -133,12 +147,34 @@ def rename(pid,title):
     if not title or len(title)>120:raise ValueError('项目名称需为1–120个字符')
     item=read(pid);item['plan']['title']=title;return save(item['plan'],item['workflow'],True)
 def delete(pid):
-    from .batch_runner import RUNS,LOCK as batch_lock
-    with batch_lock:
-        if any(r['project_id']==pid and r['status'] in ('queued','running') for r in RUNS.values()):raise ValueError('项目正在生成或排队，不能删除')
-    with LOCK:
-        read(pid);source=folder(pid);destination=data_root()/'project-trash'/(identifier(pid)+'-'+uuid.uuid4().hex[:6]);destination.parent.mkdir(parents=True,exist_ok=True)
-        # Its own SQLite index moves with the folder; video files stay in output.
-        source.replace(destination)
-        (data_root()/(identifier(pid)+'.json')).unlink(missing_ok=True)
-        return {'deleted':pid,'message':'项目已移入本地回收区；生成视频保留。'}
+    from .execution_state import LOCK as batch_lock,live_plans
+    from .cache_management import referenced_sources
+    with batch_lock, LOCK:
+        source=folder(pid)
+        if source.resolve()!=data_root().resolve()/'projects'/pid or read(pid)['plan']['id']!=pid:
+            raise ValueError('项目目录或项目编号不匹配，已停止清理')
+        active=live_plans()
+        prefix=f'star7-project/{pid}/media/'
+        if any(plan['id']==pid or any(s.startswith(prefix) for s in referenced_sources(plan)) for plan in active):
+            raise ValueError('项目正在生成、导出或排队，不能删除')
+        for other in source.parent.glob('*/project.json'):
+            if other.parent==source:continue
+            content=other.read_text(encoding='utf8')
+            if prefix in content and any(s.startswith(prefix) for s in referenced_sources(json.loads(content)['plan'])):
+                raise ValueError(f'项目 {other.parent.name} 仍引用这些素材，请先保存该项目的独立副本')
+        # Keep the manifest available for retry if a file is locked on Windows.
+        manifest=source/'project.json'
+        for path in sorted(source.iterdir(),key=lambda p:p.name=='media'):
+            if path==manifest:continue
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir():
+                if path.resolve().parent!=source.resolve():
+                    raise ValueError('项目包含重定向目录，已停止清理')
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        manifest.unlink()
+        source.rmdir()
+        _deleted.add(pid)
+        return {'deleted':pid,'message':'工程、项目素材副本及缓存已删除，原始素材和输出视频已保留。'}

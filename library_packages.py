@@ -57,7 +57,7 @@ def export_library(library):
         return path
     except Exception:path.unlink(missing_ok=True);raise
 
-def import_library(archive,current,category='character',pack_id=None):
+def import_library(archive,current,category='character',pack_id=None,project=None):
     current=initialize(copy.deepcopy(check(current)))
     if category not in KINDS:raise ValueError('无效素材分类')
     pack_root=Path(archive).parent.parent if pack_id else Path(__file__).parent/'data'
@@ -129,17 +129,19 @@ def import_library(archive,current,category='character',pack_id=None):
                 for h in file_hashes:hashes[h]=a
                 accepted.append((a,media))
             if len(current['assets'])+len(accepted)>500:raise ValueError('素材库最多 500 个素材')
-            MEDIA.mkdir(parents=True,exist_ok=True)
-            destination=MEDIA
-            if pack_id and accepted:
+            from .assets import project_media_root
+            media_root=project_media_root(pack_root,project) if project else MEDIA
+            media_root.mkdir(parents=True,exist_ok=True)
+            destination=media_root
+            if pack_id and accepted and not project:
                 from .package_index import import_folder
                 destination=import_folder(MEDIA,pack_root,pack_id)
             for a,media in accepted:
                 a['media']=[]
                 for file,meta in media:
                     dest=destination/(uuid.uuid4().hex+file.suffix);shutil.copyfile(file,dest);created.append(dest)
-                    stored=finish_upload(dest,meta.get('original_name',file.name),meta['type'],digest(file),MEDIA)
-                    if stored.get('thumbnail_source'):created.append(MEDIA/stored['thumbnail_source'].removeprefix('star7-director/'))
+                    stored=finish_upload(dest,meta.get('original_name',file.name),meta['type'],digest(file),media_root,project)
+                    if stored.get('thumbnail_source'):created.append(dest.with_suffix('.thumb.webp'))
                     if meta['type']=='text':a['text_file']={**meta,**stored}
                     else:a['media'].append({**meta,**stored})
                 if a.get('voice_id'):a['voice_id']=mappings[a['voice_id']]
@@ -149,7 +151,9 @@ def import_library(archive,current,category='character',pack_id=None):
                 if initially_empty and index.get('reference_size') is not None:current['reference_size']=index['reference_size']
                 for kind,value in index['sequences'].items():current['sequences'][kind]=max(current['sequences'].get(kind,0),value)
             initialize(check(current))
-            if pack_id:
+            if pack_id and project:
+                update(pack_root,pack_id,state='ready',temporary=[])
+            elif pack_id:
                 if accepted:
                     snapshot=destination/'index.json';snapshot.write_text(json.dumps({'name':archive_name or current['name'],'assets':[a for a,_ in accepted]},ensure_ascii=False,indent=2),encoding='utf-8');created.append(snapshot)
                 update(pack_root,pack_id,sources=['star7-director/'+p.relative_to(MEDIA).as_posix() for p in created],state='ready')

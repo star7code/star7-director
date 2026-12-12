@@ -23,7 +23,10 @@ async def local_project_action(request):
         elif action=='new':result=await asyncio.to_thread(projects.create,body['plan'],body.get('workflow',{}))
         elif action=='read':result=await asyncio.to_thread(projects.read,body['id'])
         elif action=='rename':result=await asyncio.to_thread(projects.rename,body['id'],body['title'])
-        elif action=='delete':result=await asyncio.to_thread(projects.delete,body['id'])
+        elif action=='delete':
+            if body.get('permanent') is not True:
+                raise ValueError('删除规则已更新，请刷新导演台后确认永久删除')
+            result=await asyncio.to_thread(projects.delete,body['id'])
         else:raise ValueError('未知项目操作')
         return web.json_response(result)
     except (ValueError,KeyError,TypeError,OSError) as e:return web.json_response({'error':str(e)},status=400)
@@ -53,9 +56,10 @@ async def save_project(request):
         plan=await request.json()
         if plan.get('id')!=request.match_info['pid']: raise ValueError('Project ID mismatch')
         compile_plan(plan)
-        Storage(DATA).save_project(plan)
-        return web.json_response({'saved':True})
-    except (ValueError,TypeError,KeyError) as e: return web.json_response({'error':str(e)},status=400)
+        from .project_store import save_state
+        mappings=await asyncio.to_thread(save_state,plan)
+        return web.json_response({'saved':True,'media_map':mappings})
+    except (ValueError,TypeError,KeyError,OSError) as e: return web.json_response({'error':str(e)},status=400)
 
 @PromptServer.instance.routes.post('/star7/director/preflight')
 async def check_project(request):
@@ -75,7 +79,7 @@ async def check_generation(request):
 @PromptServer.instance.routes.post('/star7/director/upload')
 async def upload_media(request):
     import hashlib
-    from .assets import upload_target,finish_upload
+    from .assets import upload_target,finish_upload,project_media_root
     path=None
     try:
         reader=await request.multipart()
@@ -91,7 +95,9 @@ async def upload_media(request):
             if not isinstance(known,list) or len(known)>10000:raise ValueError('无效素材索引')
             part=await reader.next()
         if part is None or part.name!='file' or not part.filename:raise ValueError('Missing upload file')
-        path,original=upload_target(part.filename,kind)
+        project=request.query.get('project')
+        media_root=project_media_root(DATA,project) if project else None
+        path,original=upload_target(part.filename,kind,media_root)
         import unicodedata
         for item in known:
             if isinstance(item,dict) and isinstance(item.get('original_name'),str) and unicodedata.normalize('NFC',item['original_name']).casefold()==unicodedata.normalize('NFC',original).casefold():raise ValueError('已有该素材：'+str(item.get('asset_name') or original))
@@ -112,7 +118,7 @@ async def upload_media(request):
             if not isinstance(source,str) or not source.startswith('star7-director/'):continue
             existing=(MEDIA/source[len('star7-director/'):]).resolve()
             if existing.is_relative_to(MEDIA.resolve()) and existing.is_file() and file_digest(existing)==incoming_hash:raise ValueError('已有该素材：'+str(item.get('asset_name') or item.get('original_name') or existing.name))
-        result=finish_upload(path,original,kind,incoming_hash)
+        result=finish_upload(path,original,kind,incoming_hash,media_root,project)
         return web.json_response(result)
     except Exception as e:
         if path is not None:path.unlink(missing_ok=True)
@@ -120,43 +126,59 @@ async def upload_media(request):
 
 @PromptServer.instance.routes.post('/star7/director/status')
 async def project_status(request):
-    from .runtime import output_matches,Star7DirectorBaseCache,batch_plan,parameter_matches
     try:
-        body=await request.json();plan=body['plan'];pipeline=body.get('prompt',{})
-        result={}
-        store=Storage(DATA)
-        from pathlib import Path
-        from .core import identifier
-        identifier(plan['id'])
-        for shot in plan['shots']:
-            identifier(shot['id'])
-            record=store.latest_output(plan['id'],shot['id'])
-            has_output=bool(record and Path(record['path']).resolve().is_relative_to(Path(folder_paths.get_output_directory()).resolve()) and Path(record['path']).is_file())
-            problem='';changes={};valid=has_output;batch_valid=has_output;base=None
-            try:
-                from .parameter_state import details
-                changes=details(plan,shot['id'],record) if has_output else {}
-                valid=bool(has_output and parameter_matches(plan,shot['id'],pipeline,record))
-                batch_valid=valid or bool(has_output and parameter_matches(batch_plan(plan,shot['id'],record),shot['id'],pipeline,record))
-            except (ValueError,TypeError,KeyError,OSError) as error:problem=str(error)
-            try:
-                base,_=Star7DirectorBaseCache().find_for_process(plan,shot['id'],pipeline)
-            except (ValueError,TypeError,KeyError,OSError) as error:problem=problem or str(error)
-            if record and record.get('restored'):
-                reason='恢复的视频没有与当前参数匹配的一采缓存'
-            else:
-                reason='缓存已清除，请重新生成当前镜头以建立缓存，再执行二采／人脸修复' if not base and store.cache_was_cleared(plan['id'],shot['id']) else '没有与当前参数匹配的基础缓存，请先生成当前镜头'
-            result[shot['id']]={'complete':valid,'batch_complete':batch_valid,'stale':has_output and not batch_valid,'parameters_changed':has_output and not valid,'preserves_post':has_output and batch_valid and not valid,'frames':record['frame_count'] if record else None,'has_output':has_output,'base_available':base is not None,'base_reason':problem or ('' if base else reason)}
-            process_problem=problem or ('' if base else reason)
-            if base and shot.get('post',{}).get('hd'):
-                from .handoff import check_request
-                try:check_request(plan,shot['id'],pipeline,processing=True,store=store)
-                except (ValueError,TypeError,KeyError,OSError) as error:process_problem=str(error)
-            result[shot['id']].update(process_available=base is not None and not process_problem,process_reason=process_problem)
-            result[shot['id']].update(changes)
-            if problem:result[shot['id']]['resource_problem']=problem
+        body=await request.json()
+        result=await asyncio.to_thread(_project_status,body['plan'],body.get('prompt',{}),body.get('shot_id'))
         return web.json_response(result)
     except (ValueError,TypeError,KeyError,OSError) as e:return web.json_response({'error':str(e)},status=400)
+
+
+def _project_status(plan,pipeline,shot_id=None):
+    from .runtime import output_matches,Star7DirectorBaseCache,batch_plan,parameter_matches
+    result={}
+    store=Storage(DATA)
+    from pathlib import Path
+    from .core import identifier
+    identifier(plan['id'])
+    for shot in plan['shots']:
+        if shot_id is not None and shot['id']!=shot_id:continue
+        identifier(shot['id'])
+        record=store.latest_output(plan['id'],shot['id'])
+        has_output=bool(record and Path(record['path']).resolve().is_relative_to(Path(folder_paths.get_output_directory()).resolve()) and Path(record['path']).is_file())
+        problem='';changes={};valid=has_output;batch_valid=has_output;base=None
+        try:
+            from .parameter_state import details
+            changes=details(plan,shot['id'],record) if has_output else {}
+            valid=bool(has_output and parameter_matches(plan,shot['id'],pipeline,record))
+            batch_valid=valid or bool(has_output and parameter_matches(batch_plan(plan,shot['id'],record),shot['id'],pipeline,record))
+        except (ValueError,TypeError,KeyError,OSError) as error:problem=str(error)
+        try:
+            base,_=Star7DirectorBaseCache().find_for_process(plan,shot['id'],pipeline)
+        except (ValueError,TypeError,KeyError,OSError) as error:problem=problem or str(error)
+        if record and record.get('restored'):
+            reason='恢复的视频没有与当前参数匹配的一采缓存'
+        else:
+            reason='缓存已清除，请重新生成当前镜头以建立缓存，再执行二采／人脸修复' if not base and store.cache_was_cleared(plan['id'],shot['id']) else '没有与当前参数匹配的基础缓存，请先生成当前镜头'
+        result[shot['id']]={'complete':valid,'batch_complete':batch_valid,'stale':has_output and not batch_valid,'parameters_changed':has_output and not valid,'preserves_post':has_output and batch_valid and not valid,'frames':record['frame_count'] if record else None,'has_output':has_output,'base_available':base is not None,'base_reason':problem or ('' if base else reason)}
+        process_problem=problem or ('' if base else reason)
+        if base and shot.get('post',{}).get('hd'):
+            from .handoff import check_request
+            try:check_request(plan,shot['id'],pipeline,processing=True,store=store)
+            except (ValueError,TypeError,KeyError,OSError) as error:process_problem=str(error)
+        result[shot['id']].update(process_available=base is not None and not process_problem,process_reason=process_problem)
+        result[shot['id']].update(changes)
+        if problem:result[shot['id']]['resource_problem']=problem
+    return result
+
+@PromptServer.instance.routes.post('/star7/director/covers/{pid}')
+async def project_covers(request):
+    from .shot_covers import shot_covers
+    try:
+        shots=await request.json()
+        if not isinstance(shots,list) or len(shots)>48:raise ValueError('封面请求最多 48 个镜头')
+        result=await asyncio.to_thread(shot_covers,DATA,folder_paths.get_output_directory(),request.match_info['pid'],shots)
+        return web.json_response(result)
+    except (ValueError,OSError) as e:return web.json_response({'error':str(e)},status=400)
 
 @PromptServer.instance.routes.get('/star7/director/result/{pid}/{sid}')
 async def shot_result(request):
@@ -180,7 +202,10 @@ async def shot_result(request):
         if not path.is_relative_to(base) or not path.is_file():raise ValueError('输出文件不可用')
         relative=path.relative_to(base)
         from .video_info import finished_info
-        info=finished_info(record,store,pid,sid)
+        info=await asyncio.to_thread(finished_info,record,store,pid,sid)
+        from .shot_covers import cover
+        try:info['poster']=await asyncio.to_thread(cover,DATA,pid,sid,path)
+        except (OSError,ValueError,StopIteration,IndexError):pass
         return web.json_response({'url':'/view?'+urllib.parse.urlencode({'filename':relative.name,'subfolder':str(relative.parent).replace('\\','/'),'type':'output'}),'filename':path.name,'frames':record['frame_count'],**info,'download_url':'/star7/director/download-shot/'+urllib.parse.quote(pid)+'/'+urllib.parse.quote(sid)})
     except (ValueError,OSError) as e:return web.json_response({'error':str(e)},status=400)
 
@@ -312,7 +337,8 @@ async def export_project_package(request):
     path=None
     try:
         body=await request.json()
-        path=await asyncio.to_thread(export_package,body['plan'],body['workflow'],folder_paths.get_input_directory())
+        path=await asyncio.to_thread(export_package,body['plan'],body['workflow'],folder_paths.get_input_directory(),
+                                     folder_paths.get_output_directory() if body.get('include_videos') is True else None)
         response=web.StreamResponse(headers={'Content-Type':'application/zip','Content-Disposition':'attachment; filename="Star7-Director-project.zip"','Content-Length':str(path.stat().st_size)})
         await response.prepare(request)
         with path.open('rb') as file:
@@ -330,7 +356,7 @@ async def export_project_package(request):
 @PromptServer.instance.routes.post('/star7/director/package/import')
 async def import_project_package(request):
     import asyncio,uuid
-    from .packages import import_package,LIMIT
+    from .packages import import_package,PROJECT_LIMIT
     path=DATA/'packages'/(uuid.uuid4().hex+'.upload');path.parent.mkdir(parents=True,exist_ok=True)
     from .package_index import begin,update
     from urllib.parse import unquote
@@ -340,10 +366,9 @@ async def import_project_package(request):
         with path.open('xb') as out:
             async for chunk in request.content.iter_chunked(1024**2):
                 total+=len(chunk)
-                if total>LIMIT:raise ValueError('项目包超过 2 GiB 上限')
+                if total>PROJECT_LIMIT:raise ValueError('项目包超过 16 GiB 上限')
                 out.write(chunk)
-        result=await asyncio.to_thread(import_package,path,pack_id)
-        Storage(DATA).save_project(result['plan'])
+        result=await asyncio.to_thread(import_package,path,pack_id,folder_paths.get_output_directory())
         return web.json_response(result)
     except Exception as e:
         update(DATA,pack_id,state='failed');return web.json_response({'error':str(e)},status=400)
@@ -406,7 +431,7 @@ async def import_material_library(request):
                 total+=len(chunk)
                 if total>LIMIT:raise ValueError('压缩包超过 2 GiB')
                 file.write(chunk)
-        result=await asyncio.to_thread(import_library,path,current,request.query.get('category','character'),pack_id)
+        result=await asyncio.to_thread(import_library,path,current,request.query.get('category','character'),pack_id,request.query.get('project'))
         return web.json_response(result)
     except Exception as e:
         if pack_id:

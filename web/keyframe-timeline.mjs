@@ -165,7 +165,30 @@ export function mountKeyframeTimeline({root,getShot,getPlan,isLocked,onChange,up
    const source=motionFirst||entry.item?.from_previous?previousURL(shot):entry.item?.source?mediaURL(entry.item.thumbnail_source||entry.item.source):null;
    const previousFirst=motionFirst||entry.item?.from_previous,previewLabel=motionFirst?'上段尾部引导':entry.item?.from_previous?'上段尾帧画面':'';
    if(previousFirst){card.classList.remove('kf-empty');zone.classList.add('kf-motion-placeholder');zone.setAttribute('aria-label','首帧位置：'+previewLabel);zone.title=previewLabel;zone.append(el('span','kf-motion-label',previewLabel));}
-   if(source){let cache=shotImages.get(entry.id);if(!cache||cache.source!==source){cache={source,image:el('img')};cache.image.src=source;shotImages.set(entry.id,cache)}const image=cache.image;image.alt=frameAsset.name;image.draggable=!motionFirst;image.onerror=()=>{image.hidden=true;if(motionFirst)return;zone.append(el('span',null,entry.item?.from_previous?'上段尾帧待生成':'图片不可用'))};image.ondragstart=e=>{e.stopPropagation();if(motionFirst){e.preventDefault();return}e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData(FRAME_DRAG,JSON.stringify({project:getPlan().id,shot:shot.id,id:refId}));e.dataTransfer.setData('text/plain','@{'+refId+'}')};zone.append(image)}else{shotImages.delete(entry.id);if(!motionFirst)zone.append(el('span',null,'＋ 图片'))};
+   if(source){
+    let cache=shotImages.get(entry.id);
+    if(!cache||cache.source!==source){
+     cache={source,image:el('img'),retried:false};
+     shotImages.set(entry.id,cache);
+    }
+    const image=cache.image;
+    image.alt=frameAsset.name;
+    image.draggable=!motionFirst;
+    image.onload=()=>{image.hidden=false};
+    image.onerror=()=>{
+     if(shotImages.get(entry.id)!==cache)return;
+     if(!previousFirst&&!cache.retried){
+      cache.retried=true;
+      const full=mediaURL(entry.item.source);
+      image.src=full===source?full+(full.includes('?')?'&':'?')+'retry=1':full;
+      return;
+     }
+     shotImages.delete(entry.id);
+     image.hidden=true;
+     if(!motionFirst)zone.append(el('span',null,entry.item?.from_previous?'上段尾帧待生成':'图片不可用'));
+    };
+    if(!image.hasAttribute('src'))image.src=source;
+    image.ondragstart=e=>{e.stopPropagation();if(motionFirst){e.preventDefault();return}e.dataTransfer.effectAllowed='copy';e.dataTransfer.setData(FRAME_DRAG,JSON.stringify({project:getPlan().id,shot:shot.id,id:refId}));e.dataTransfer.setData('text/plain','@{'+refId+'}')};zone.append(image)}else{shotImages.delete(entry.id);if(!motionFirst)zone.append(el('span',null,'＋ 图片'))};
    const activate=()=>{if(source){const full=previousFirst?source:mediaURL(entry.item.source);previewPrevious(full,frameAsset.name,previewLabel)}else if(previousFirst)notice('上段尾帧尚未就绪，请先生成上一段。');else if(!isLocked())input.click()};
    zone.append(input,remove,replace);zone.onclick=e=>{if(e.target===input||e.target.closest('button'))return;activate()};zone.onkeydown=e=>{if(e.target===zone&&['Enter',' '].includes(e.key)){e.preventDefault();activate()}};
    zone.ondragover=e=>{e.preventDefault();e.stopPropagation();zone.classList.add('kf-drop');e.dataTransfer.dropEffect='copy'};zone.ondragleave=()=>zone.classList.remove('kf-drop');

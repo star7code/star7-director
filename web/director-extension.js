@@ -25,7 +25,11 @@ async function waitPrompt(id){
 function linkedLibrary(owner){const input=owner.inputs?.find(i=>i.name==='asset_library');const link=input?.link!=null?owner.graph.links[input.link]:null;return link?owner.graph.getNodeById(link.origin_id):null}
 function readLibrary(owner){const library=linkedLibrary(owner);const value=library?.widgets?.find(w=>w.name==='library_json')?.value;return value?JSON.parse(value).assets:null}
 function readReferenceSize(owner){const library=linkedLibrary(owner),value=library?.widgets?.find(w=>w.name==='library_json')?.value;return value?(JSON.parse(value).reference_size||{mode:'long_edge',image_long_edge:1600,video_long_edge:800,image_mp:1.5,video_mp:0.5}):undefined}
-function withLibrary(owner,plan){const assets=readLibrary(owner);return assets===null?plan:{...plan,assets,reference_size:readReferenceSize(owner)}}
+function withLibrary(owner,plan){
+ if(plan.assets_owned)return plan;
+ const assets=readLibrary(owner);
+ return assets===null?plan:{...plan,assets,reference_size:readReferenceSize(owner)};
+}
 function hideJSON(owner,name){const w=owner.widgets?.find(w=>w.name===name);if(w){w.hidden=true;w.type='hidden';w.computeSize=()=>[0,0];for(const el of [w.element,w.inputEl])if(el?.style)el.style.display='none'}return w}
 function mount(owner,libraryMode=false,dialog=null){
  if(!owner.graph||owner.graph.getNodeById(owner.id)!==owner)return;
@@ -34,13 +38,23 @@ function mount(owner,libraryMode=false,dialog=null){
  const downloadVideo=(url,name)=>{const a=document.createElement('a');a.href=url+(url.includes('?')?'&':'?')+new URLSearchParams({name});a.download=name;a.click()};
  const graph=owner.graph,isDesk=owner.comfyClass==='Star7DirectorDesk';let disposed=false,reloadVersion=0,dom=null;
  const attached=()=>!disposed&&owner.graph===graph&&graph.getNodeById(owner.id)===owner;
- const frame=document.createElement('iframe');frame.src=new URL('./index.html?v=20261203-audio-click&mode='+(libraryMode?'library':isDesk?'desk':'legacy'),import.meta.url).href;frame.style.cssText='display:block;width:100%;height:100%;border:0;min-width:0;border-radius:10px;background:#111317';
+ const frame=document.createElement('iframe');frame.src=new URL('./index.html?v=20261212-package&mode='+(libraryMode?'library':isDesk?'desk':'legacy'),import.meta.url).href;frame.style.cssText='display:block;width:100%;height:100%;border:0;min-width:0;border-radius:10px;background:#111317';
  const host=document.createElement('div');host.style.cssText='width:100%;height:100%;min-width:0;overflow:hidden;pointer-events:auto;';host.append(frame);
  const widget=hideJSON(owner,libraryMode?'library_json':'project_json');let running=false,stop=false,livePlan=null,activeRun=null,executingOwner=false,exporting=false,serverOwned=false,batchRunId=null;const revisions=new Map();const seenSeeds=new Map(),progressSignatures=new Map();let projectSaveChain=Promise.resolve();
  const send=(type,extra)=>{if(attached())frame.contentWindow?.postMessage(messageData({type,...extra}),location.origin)};
  const progress=(message,busy=false,error=false)=>send('star7-director-progress',{message,busy,error});
  const prepare=async()=>{const prepared=await app.graphToPrompt(graph);if(isDesk){const output=prepared.output,keep=new Set();const visit=id=>{id=String(id);if(keep.has(id)||!output[id])return;keep.add(id);for(const value of Object.values(output[id].inputs||{}))if(Array.isArray(value)&&value.length===2&&typeof value[0]==='string'&&typeof value[1]==='number')visit(value[0])};visit(owner.id);prepared.output=Object.fromEntries(Object.entries(output).filter(([id])=>keep.has(id)))}return prepared};
- const syncLibrary=plan=>{const library=linkedLibrary(owner);const field=library?.widgets?.find(w=>w.name==='library_json');if(field){field.value=JSON.stringify({...JSON.parse(field.value),assets:plan.assets,reference_size:plan.reference_size||JSON.parse(field.value).reference_size});library.setDirtyCanvas(true,true);library._directorReload?.()}};
+ const syncLibrary=plan=>{
+  if(!plan.assets_owned)return;
+  const library=linkedLibrary(owner);const field=library?.widgets?.find(w=>w.name==='library_json');
+  if(!field||owner.graph._nodes.some(n=>n!==owner&&linkedLibrary(n)===library))return;
+  const content=JSON.parse(field.value);
+  const next=JSON.stringify({...content,assets:plan.assets,reference_size:plan.reference_size||content.reference_size});
+  if(field.value===next)return;
+  field.value=next;
+  library.setDirtyCanvas(true,true);
+  library._directorReload?.();
+ };
  const previewRecovery=createPreviewRecovery({getActive:()=>activeRun,fetchLatest:async id=>{const response=await api.fetchApi('/star7/director/h3-preview/latest?node_id='+encodeURIComponent(id));return response.ok?response.json():null},onPreview:(data,run)=>send('star7-director-live-preview',{...data,projectId:run.projectId,shotId:run.shotId})});
  const resultDelivery=createResultDelivery({getProjectId:()=>(livePlan||JSON.parse(widget.value)).id,fetchResult:async(r,sid,result)=>{const filename=result.path.split(/[\\/]/).pop();const response=await api.fetchApi('/star7/director/result/'+encodeURIComponent(r.project_id)+'/'+encodeURIComponent(sid)+'?'+new URLSearchParams({run_id:r.id,filename}));if(response.status===400)return {obsolete:true};if(!response.ok)throw Error('结果读取失败');return response.json()},onResult:(info,r,sid,result)=>{if(activeRun?.shotId===sid&&result.nonce&&activeRun.nonce!==result.nonce&&result.nonce!==r.intermediate_nonce)return;send('star7-director-result',{...info,nonce:result.nonce,keep_live:activeRun?.shotId===sid&&activeRun.nonce!==result.nonce,projectId:r.project_id,shotId:sid})}});
  const applyBatchState=r=>{
@@ -78,11 +92,11 @@ function mount(owner,libraryMode=false,dialog=null){
      if(running)throw Error('生成或排队完成后再导出项目包。');
      const item=await jsonRequest('/star7/director/local-projects/read',{id:data.body.id});
      if(!item.workflow?.nodes?.length)throw Error('此项目缺少保存的工作流，请读取后保存一次再导出。');
-     const response=await api.fetchApi('/star7/director/package/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:item.plan,workflow:item.workflow})});
+     const response=await api.fetchApi('/star7/director/package/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:item.plan,workflow:item.workflow,include_videos:data.body.includeVideos})});
      if(!response.ok)throw Error((await response.json()).error);
      if(!attached())return;
      const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');link.href=url;link.download=(item.plan.title||item.plan.id)+'.star7.zip';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-     send('star7-director-project-reply',{requestId:data.requestId,result:{message:'项目包已导出，包含工作流、设置和素材。'}});return;
+     send('star7-director-project-reply',{requestId:data.requestId,result:{message:data.body.includeVideos?'项目包已导出，包含素材及各镜头选中视频。':'工程与素材已导出。'}});return;
     }
     if(data.action==='activate'){
      if(data.item.workflow?.nodes?.length)await loadProjectWorkflow(data.item);
@@ -94,10 +108,10 @@ function mount(owner,libraryMode=false,dialog=null){
     if(['save','clone','new'].includes(data.action)&&!value.workflow)value.workflow=graphSnapshot;
     const result=await jsonRequest('/star7/director/local-projects/'+data.action,value);
     if(!attached())return;
-    if(data.action==='save'&&result.media_map&&Object.keys(result.media_map).length){
+    if(data.action==='save'&&result.media_map&&(Object.keys(result.media_map).length||!JSON.parse(widget.value).assets_owned)){
      const current=livePlan||JSON.parse(widget.value);
      const remap=v=>{if(Array.isArray(v))v.forEach(remap);else if(v&&typeof v==='object')for(const [k,x] of Object.entries(v)){if(['source','thumbnail_source'].includes(k)&&result.media_map[x])v[k]=result.media_map[x];else remap(x)}};
-     if(current.id===result.plan.id){remap(current);current.media_aliases={...current.media_aliases,...result.plan.media_aliases};widget.value=JSON.stringify(current);syncLibrary(current);send('star7-director-project-media',{projectId:current.id,map:result.media_map,aliases:current.media_aliases})}
+     if(current.id===result.plan.id){remap(current);current.assets_owned=true;current.media_aliases={...current.media_aliases,...result.plan.media_aliases};widget.value=JSON.stringify(current);syncLibrary(current);send('star7-director-project-media',{projectId:current.id,map:result.media_map,aliases:current.media_aliases})}
     }
     send('star7-director-project-reply',{requestId:data.requestId,result});
    }catch(error){send('star7-director-project-reply',{requestId:data.requestId,error:error.message});if(data.action==='activate')progress('项目读取失败：'+error.message,false,true)}};
@@ -108,10 +122,30 @@ function mount(owner,libraryMode=false,dialog=null){
    if(libraryMode){widget.value=JSON.stringify({name:data.plan.library_name||'素材库',sequences:data.plan.asset_sequences,reference_size:data.plan.reference_size,assets:data.plan.assets});for(const n of graph._nodes)if(linkedLibrary(n)===owner)n._directorLibraryChanged?.()}
    else{widget.value=JSON.stringify(data.plan);syncLibrary(data.plan)}owner.setDirtyCanvas(true,true);return;
   }
-  if(data?.type==='star7-director-get-result'){try{const r=await api.fetchApi('/star7/director/result/'+encodeURIComponent(data.projectId)+'/'+encodeURIComponent(data.shotId));send('star7-director-result',{projectId:data.projectId,shotId:data.shotId,requestId:data.requestId,...(r.ok?await r.json():{url:null})})}catch{send('star7-director-result',{projectId:data.projectId,shotId:data.shotId,requestId:data.requestId,url:null})}return}
+  if(data?.type==='star7-director-get-result'){
+   const {projectId,shotId,requestId}=data;
+   const path='/star7/director/result/'+encodeURIComponent(projectId)+'/'+encodeURIComponent(shotId);
+   for(let attempt=0;attempt<2&&attached();attempt++){
+    try{
+     const response=await api.fetchApi(path);
+     if(response.status===404){
+      send('star7-director-result',{projectId,shotId,requestId,url:null});
+      break;
+     }
+     const result=await response.json();
+     if(!response.ok)throw Error(result.error||'视频读取失败');
+     send('star7-director-result',{projectId,shotId,requestId,...result});
+     break;
+    }catch(error){
+     if(attempt===0)await new Promise(resolve=>setTimeout(resolve,400));
+     else send('star7-director-result',{projectId,shotId,requestId,error:error.message});
+    }
+   }
+   return;
+  }
   if(data?.type==='star7-director-validate'){try{const plan=withLibrary(owner,data.plan),prepared=await prepare();const states=await jsonRequest('/star7/director/status',{plan,prompt:prepared.output});send('star7-director-shot-states',{projectId:plan.id,revision:data.revision,states});const result=await jsonRequest('/star7/director/validate-generation',{plan,prepared});send('star7-director-progress',{message:result.message,busy:running,error:false,revision:data.revision})}catch(error){send('star7-director-progress',{message:'校验未通过：'+error.message,busy:running,error:true,revision:data.revision})}return}
   if(data?.type==='star7-director-check-process'){
-   try{const plan=withLibrary(owner,data.plan),prepared=await prepare();const states=await jsonRequest('/star7/director/status',{plan,prompt:prepared.output});const state=states[data.shotId],shot=plan.shots.find(s=>s.id===data.shotId);send('star7-director-process-ready',{requestId:data.requestId,states,ready:!!(state?.process_available??state?.base_available)&&!!(shot?.post?.hd||shot?.post?.face),exportReady:!!state?.has_output,complete:!!state?.complete,stale:state?.parameters_changed??(!!state?.has_output&&!state?.complete),preservesPost:!!state?.preserves_post,reason:state?.process_reason||state?.base_reason})}catch(error){send('star7-director-process-ready',{requestId:data.requestId,ready:false,reason:error.message})}return;
+   try{const plan=withLibrary(owner,data.plan),prepared=await prepare();const states=await jsonRequest('/star7/director/status',{plan,prompt:prepared.output,shot_id:data.shotId});const state=states[data.shotId],shot=plan.shots.find(s=>s.id===data.shotId);send('star7-director-process-ready',{requestId:data.requestId,states,ready:!!(state?.process_available??state?.base_available)&&!!(shot?.post?.hd||shot?.post?.face),exportReady:!!state?.has_output,complete:!!state?.complete,stale:state?.parameters_changed??(!!state?.has_output&&!state?.complete),preservesPost:!!state?.preserves_post,reason:state?.process_reason||state?.base_reason})}catch(error){send('star7-director-process-ready',{requestId:data.requestId,ready:false,reason:error.message})}return;
   }
   if(data?.type==='star7-director-cache-context'){
    const sources=[];const scan=value=>{if(!value||typeof value!=='object')return;for(const [key,item] of Object.entries(value)){if(['source','thumbnail_source'].includes(key)&&typeof item==='string')sources.push(item);else scan(item)}};
@@ -123,11 +157,7 @@ function mount(owner,libraryMode=false,dialog=null){
   if(data?.type==='star7-director-select'&&isDesk){const value=livePlan||JSON.parse(widget.value);if(value.shots.some(s=>s.id===data.shotId)){value.runtime={...value.runtime,active_shot_id:data.shotId};widget.value=JSON.stringify(value);owner.setDirtyCanvas(true,true)}return}
   if(data?.type==='star7-director-select'&&!running&&!isDesk&&!libraryMode){const bridge=graph._nodes.find(n=>n.comfyClass==='Star7DirectorConditioning');const selected=bridge?.widgets.find(w=>w.name==='shot_id');if(selected)selected.value=data.shotId;return}
   if(data?.type==='star7-director-parameter'){const n=graph._nodes.find(n=>String(n.id)===String(data.nodeId));if(n&&PARAMETERS.has(n.comfyClass)){const w=n.widgets?.find(w=>w.name===data.name);if(w){w.value=data.value;w.callback?.(w.value);n.setDirtyCanvas(true,true)}}return}
-  if(data?.type==='star7-director-package-export'&&!running){try{
-   const plan=withLibrary(owner,data.plan);const response=await api.fetchApi('/star7/director/package/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan,workflow:graph.serialize()})});
-   if(!response.ok)throw Error((await response.json()).error);const url=URL.createObjectURL(await response.blob());const a=document.createElement('a');a.href=url;a.download=(plan.title||plan.id)+'.star7.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);progress('项目包已导出，包含工作流、设置和素材。');
-  }catch(error){progress(error.message,false,true)}return}
-  if(data?.type==='star7-director-package-import'&&!running){try{if(!data.workflow?.nodes)throw Error('项目包缺少工作流');await app.loadGraphData(data.workflow)}catch(error){progress(error.message,false,true)}return}
+  if(data?.type==='star7-director-package-import'&&!running){try{if(!data.workflow?.nodes)throw Error('项目包缺少工作流');await loadProjectWorkflow({workflow:data.workflow,plan:{id:data.projectId}})}catch(error){progress(error.message,false,true)}return}
   if(data?.type==='star7-director-download-export'){if(['/star7/director/download-film/','/star7/director/download-export-zip/'].some(prefix=>data.url?.startsWith(prefix)))downloadVideo(data.url,data.filename);return}
   if(data?.type==='star7-director-export-action'){
    try{const response=await jsonRequest('/star7/director/export-action/'+encodeURIComponent(data.projectId)+'/'+encodeURIComponent(data.filename),{action:data.action});send('star7-director-export-action-result',{...response,requestId:data.requestId})}catch(error){send('star7-director-export-action-result',{requestId:data.requestId,error:error.message})}return;
@@ -182,7 +212,9 @@ function mount(owner,libraryMode=false,dialog=null){
    if(!attached()||version!==reloadVersion)return;
    for(const f of internals)if(value.generation?.[f.nodeId]?.[f.name]!==undefined)f.value=value.generation[f.nodeId][f.name];
    activeRun=null;previewRecovery.reset();resultDelivery.reset();
-   send('star7-director-open',{json:JSON.stringify(value),fields:libraryMode?[]:[...internals,...fields(graph)],mode:libraryMode?'library':isDesk?'desk':'legacy',selectedShot:value.runtime?.active_shot_id});if(!libraryMode){revisions.clear();await batch.restore(value.id);}
+   const desks=libraryMode?graph._nodes.filter(n=>linkedLibrary(n)===owner):[];
+   const projectId=desks.length===1?JSON.parse(desks[0].widgets.find(w=>w.name==='project_json').value).id:null;
+   send('star7-director-open',{projectId,json:JSON.stringify(value),fields:libraryMode?[]:[...internals,...fields(graph)],mode:libraryMode?'library':isDesk?'desk':'legacy',selectedShot:value.runtime?.active_shot_id});if(!libraryMode){revisions.clear();await batch.restore(value.id);}
   }catch(error){progress(error.message,false,true)}
  };
  owner._directorLibraryChanged=()=>{try{const assets=readLibrary(owner);if(assets!==null){const value=JSON.parse(widget.value);value.assets=assets;value.reference_size=readReferenceSize(owner);widget.value=JSON.stringify(value);send('star7-director-library',{assets,reference_size:value.reference_size});owner.setDirtyCanvas(true,true)}}catch(error){progress(error.message,false,true)}};

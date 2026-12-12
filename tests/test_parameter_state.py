@@ -176,9 +176,10 @@ class Tests(unittest.TestCase):
     post=record['post'],parameter_fingerprint=record['parameter_fingerprint'])
   tree=ast.parse((ROOT/'routes.py').read_text(encoding='utf-8'))
   function=next(n for n in tree.body if isinstance(n,ast.AsyncFunctionDef) and n.name=='project_status');function.decorator_list=[]
-  namespace={'__package__':pkg.__name__,'web':web,'Storage':rt.Storage,'DATA':self.root,
+  helper=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='_project_status')
+  namespace={'__package__':pkg.__name__,'asyncio':asyncio,'web':web,'Storage':rt.Storage,'DATA':self.root,
              'folder_paths':types.SimpleNamespace(get_output_directory=lambda:str(self.root))}
-  exec(compile(ast.Module(body=[function],type_ignores=[]),'routes.py','exec'),namespace)
+  exec(compile(ast.Module(body=[function,helper],type_ignores=[]),'routes.py','exec'),namespace)
   async def body():return {'plan':self.plan,'prompt':{}}
   request=types.SimpleNamespace(json=body)
   with patch.object(rt.Star7DirectorBaseCache,'find',side_effect=ValueError('基础缓存不可用')):

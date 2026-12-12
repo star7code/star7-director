@@ -335,6 +335,8 @@ header .brand b{white-space:nowrap;line-height:1.4}header .brand>div{min-width:0
 .drive-switch input{width:15px;height:15px;margin:0;accent-color:#9780f7}
 .drive-name{max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#a9b6ca;font-size:var(--post-font)}
 .shot-audio-options button{flex-shrink:0;white-space:nowrap}
+.shot-post-options .audio-hover{border-color:#a68fff;background:#302947}
+.drive-editor [data-drive="match"]{white-space:nowrap;color:#dfd8fa}
 .drive-editor{flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;padding:4px 8px}
 .drive-editor .drive-play{width:29px;padding:0;text-align:center;color:#dfd8fa}
 .drive-track{position:relative;isolation:isolate;height:32px;flex:1 1 110px;margin:0 9px;min-width:60px;border-radius:4px;background:#10141b;cursor:pointer;touch-action:none;user-select:none}
@@ -378,3 +380,8 @@ header .brand b{white-space:nowrap;line-height:1.4}header .brand>div{min-width:0
 .history-restore{padding-inline:9px}
 .video-history-message{margin:0;padding:0 20px 16px;color:#c9bcfa}
 @media(max-width:650px){.video-history-body{grid-template-columns:1fr;padding:12px 16px}.video-history-body video{max-height:31dvh}.video-history-list{max-height:32dvh}}
+#project-export-dialog{width:min(410px,94vw);padding:18px}
+#project-export-dialog h3{margin:0}
+#project-export-dialog form>button{display:grid;width:100%;height:auto;text-align:left;gap:3px;margin-top:12px;padding:12px 14px;border-radius:8px;white-space:normal}
+#project-export-dialog form>button:hover{border-color:#a68fff;background:#302947}
+#project-export-dialog small{font-size:var(--font-small);color:#b1bbcc}

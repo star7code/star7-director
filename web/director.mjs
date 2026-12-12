@@ -1,20 +1,27 @@
 import {randomUUID} from './random-id.mjs';
 import {createTailPreview} from './tail-preview.mjs?v=20261018-mode-active1';
-import {mountKeyframeTimeline,displaySeconds,timelineErrors,readAssetDrag,ASSET_DRAG,FRAME_DRAG,changeTimelineDuration,currentFrameAssets} from './keyframe-timeline.mjs?v=20261203-audio-click';
+import {mountKeyframeTimeline,displaySeconds,timelineErrors,readAssetDrag,ASSET_DRAG,FRAME_DRAG,changeTimelineDuration,currentFrameAssets} from './keyframe-timeline.mjs?v=20261212-media';
 import {renderCache} from './cache-view.mjs?v=20261017-lifecycle3';
 import {chooseDirectory,saveResponse,saveNative} from './export-save.mjs?v=20261015-modelonly';
 import {mountExportResults} from './export-results.mjs?v=20261029-remote1';
 import {mountQueueView} from './queue-view.mjs?v=20261017-lifecycle3';
-import {mountProjectManager} from './project-manager.mjs?v=20261015-modelonly';
+import {mountProjectManager} from './project-manager.mjs?v=20261212-package';
 import {mountPlaylistPreview} from './playlist-preview.mjs?v=20261013-monotone-post1';
 import {changeContinuity} from './continuity-state.mjs?v=20261013-monotone-post1';
 import {nextMaterialName,retireNameAlias,initializeMaterialSlots} from './asset-naming.mjs?v=20261013-monotone-post1';
-import {mountShotPreview} from './shot-preview.mjs?v=20261014-fresh-base1';
+import {mountShotPreview} from './shot-preview.mjs?v=20261212-playback';
 import {mountVideoHistory} from './video-history.mjs?v=20261119-shot-header';
 import {mountLayout} from './layout.mjs?v=20261013-monotone-post1';
 import {materialOutline} from './material-outline.mjs?v=20261014-import-guide1';
 import {mountPrompt} from './prompt-editor.mjs?v=20261018-mode-active1';
-import {mountDriveAudio} from './drive-audio.mjs?v=20261203-audio-click';
+import {mountDriveAudio} from './drive-audio.mjs?v=20261212-match';
+let libraryProjectId=null;
+function mediaEndpoint(path){
+ const url=new URL('/star7/director/'+path,location.origin);
+ const project=document.body.dataset.mode==='library'?libraryProjectId:plan.id;
+ if(project)url.searchParams.set('project',project);
+ return url;
+}
 let projectManager=null,initialized=false;document.getElementById('app').inert=true;const projectReplies=new Map();let projectRequestId=0;
 let shotMenuId=null,renameShotId=null;
 let layoutUI=null;
@@ -221,7 +228,7 @@ async function importDocument(file){
   }
   if(document.body.dataset.mode!=='library')for(const shot of candidate.shots||[])delete shot.next_seed;
   const response=await fetch('/star7/director/preflight',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(candidate)});const checked=await response.json();if(!response.ok)throw Error(checked.error||'分镜数据无效');
-  clearAssetUndo();clearShotUndo();plan=candidate;selected=0;draft();render();notice(checked.missing.length?`已导入；有 ${checked.missing.length} 个素材需要重新上传。`:'已导入并通过资源检查。',!!checked.missing.length);
+  clearAssetUndo();clearShotUndo();plan=candidate;libraryProjectId=e.data.projectId;selected=0;draft();render();notice(checked.missing.length?`已导入；有 ${checked.missing.length} 个素材需要重新上传。`:'已导入并通过资源检查。',!!checked.missing.length);
  }catch(e){notice('导入失败，原项目保持不变：'+e.message,true)}
 }
 $('import').onclick=()=>{if(!busy&&!importing)$('file').click()};$('file').onchange=async()=>{const file=$('file').files[0];if(file&&!busy&&!importing){importing=true;try{await importDocument(file)}finally{importing=false}}$('file').value=''};
@@ -268,7 +275,7 @@ $('add-asset').onclick=()=>editAsset();function saveAsset(textOnly=false){const 
 $('asset-submit').onclick=e=>{e.preventDefault();saveAsset()};$('asset-text-submit').onclick=()=>saveAsset(true);
 window.addEventListener('message',e=>{
  if(e.origin!==location.origin||e.source!==parent)return;
- if(e.data?.type==='star7-director-open'){const previous=plan;try{const candidate=JSON.parse(e.data.json);if(!candidate||typeof candidate.id!=='string'||!Array.isArray(candidate.assets)||!Array.isArray(candidate.shots))throw Error('项目数据格式无效，已保留原内容');batchSelecting=false;batchSelection.clear();planRevision++;shotStates.clear();generatingShot=null;generatingPhase=null;notice('',false,'open');invalidateStoryboard();document.body.dataset.mode=e.data.mode||'legacy';plan=candidate;selected=Math.max(0,plan.shots.findIndex(s=>s.id===e.data.selectedShot));pipelineFields=e.data.fields||[];drawPipeline();previewUI?.reset();render();initialized=true;$('app').inert=false;if(document.body.dataset.mode!=='library')projectManager?.opened()}catch(error){plan=previous;notice('界面初始化失败：'+error.message,true)}}
+ if(e.data?.type==='star7-director-open'){const previous=plan;try{const candidate=JSON.parse(e.data.json);if(!candidate||typeof candidate.id!=='string'||!Array.isArray(candidate.assets)||!Array.isArray(candidate.shots))throw Error('项目数据格式无效，已保留原内容');batchSelecting=false;batchSelection.clear();planRevision++;shotStates.clear();generatingShot=null;generatingPhase=null;notice('',false,'open');invalidateStoryboard();document.body.dataset.mode=e.data.mode||'legacy';plan=candidate;libraryProjectId=e.data.projectId;selected=Math.max(0,plan.shots.findIndex(s=>s.id===e.data.selectedShot));pipelineFields=e.data.fields||[];drawPipeline();previewUI?.reset();render();initialized=true;$('app').inert=false;if(document.body.dataset.mode!=='library')projectManager?.opened()}catch(error){plan=previous;notice('界面初始化失败：'+error.message,true)}}
  if(e.data?.type==='star7-director-fields'){pipelineFields=e.data.fields||[];if(!$('pipeline-fields').contains(document.activeElement))drawPipeline()}
  if(e.data?.type==='star7-director-library'){invalidateStoryboard();plan.assets=e.data.assets;plan.reference_size=e.data.reference_size;render();promptUI?.refresh();projectManager?.changed();}
  if(e.data?.type==='star7-director-run-snapshot'&&e.data.projectId===plan.id){queuedShots=new Set(e.data.shotIds||[]);}
@@ -353,10 +360,22 @@ async function uploadFile(file,type,{independent=false}={}){
  if(sameName)throw Error('已有该素材：'+(sameName.asset_name||sameName.name||file.name));
  if(file.size<=16*1024**2&&crypto.subtle){const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))).map(v=>v.toString(16).padStart(2,'0')).join('');const duplicate=known.find(m=>m.content_hash===hash);if(duplicate)throw Error('已有该素材：'+duplicate.asset_name)}
  const data=new FormData();data.append('kind',type);data.append('known_media',JSON.stringify(known));data.append('file',file);
- const response=await fetch('/star7/director/upload',{method:'POST',body:data});const value=await response.json();if(!response.ok)throw Error(value.error||'上传失败');return value;
+ const response=await fetch(mediaEndpoint('upload'),{method:'POST',body:data});const value=await response.json();if(!response.ok)throw Error(value.error||'上传失败');return value;
 }
 const driveAudioUI=mountDriveAudio($('drive-audio'),{
- getShot:()=>plan.shots[selected],getProject:()=>plan.id,hasShot:shot=>plan.shots.includes(shot),canEdit:()=>!busy&&!importing&&!runSubmitting,
+ getShot:()=>plan.shots[selected],getProject:()=>plan.id,hasShot:shot=>plan.shots.includes(shot),canEdit:()=>!importing&&!runSubmitting,
+ onMatchDuration:duration=>{
+  const input=$('duration');
+  if(!Number.isFinite(duration)||duration<Number(input.min)||duration>Number(input.max)){
+   notice('选区变速后的时长需在 '+input.min+'–'+input.max+' 秒之间，请调整选区或速度。',true);
+   return false;
+  }
+  input.value=String(duration);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.value=displaySeconds(duration);
+  input.title=String(duration)+' 秒';
+  return true;
+ },
  onChange:()=>{clearShotUndo();draft();refreshProcessAvailability()},
  upload:file=>uploadFile(file,'audio',{independent:true}),mediaURL,notice
 });
@@ -399,10 +418,10 @@ $('apply-continuity').onclick=()=>{if(importing||!plan.shots.length)return;const
 $('apply-all').onclick=()=>{if(importing)return;clearShotUndo();for(const shot of plan.shots)shot.post={...shot.post,hd:$('hd').checked,face:$('face').checked};draft();refreshProcessAvailability();notice('已将二采与修脸设置应用到全部镜头。')};
 $('preset').onchange=()=>{const preset=$('preset').value;plan.generation_preset=preset;if(preset!=='custom'){plan.generation={...plan.generation,'126':{scheduler:'simple',steps:preset==='detail'?8:4,denoise:1},'308':{sampler_name:'euler'}};for(const f of pipelineFields)if(f.internal&&plan.generation?.[f.nodeId]?.[f.name]!==undefined)f.value=plan.generation[f.nodeId][f.name];drawPipeline()}draft();refreshProcessAvailability()};
 
-$('package-export').onclick=()=>{if(!busy)parent.postMessage({type:'star7-director-package-export',plan:JSON.parse(JSON.stringify(plan))},location.origin)};
+
 $('package-import').onclick=()=>{if(!busy)$('package-file').click()};
 async function importPackage(file){
- try{notice('正在导入项目包…');const response=await fetch('/star7/director/package/import',{method:'POST',headers:{'Content-Type':'application/zip','X-Star7-Package-Name':encodeURIComponent(file.name)},body:file});const result=await response.json();if(!response.ok)throw Error(result.error);parent.postMessage({type:'star7-director-package-import',workflow:result.workflow},location.origin)}catch(e){notice('导入失败：'+e.message,true)}
+ try{notice('正在导入项目包…');const response=await fetch('/star7/director/package/import',{method:'POST',headers:{'Content-Type':'application/zip','X-Star7-Package-Name':encodeURIComponent(file.name)},body:file});const result=await response.json();if(!response.ok)throw Error(result.error);parent.postMessage({type:'star7-director-package-import',workflow:result.workflow,projectId:result.plan.id},location.origin)}catch(e){notice('导入失败：'+e.message,true)}
 }
 $('package-file').onchange=async()=>{const file=$('package-file').files[0];if(file&&!busy&&!importing){importing=true;try{await importPackage(file)}finally{importing=false}}$('package-file').value=''};
 
@@ -425,12 +444,13 @@ async function importMediaFiles(files){
  }
  notice(`已添加 ${added} 个素材。`+(failed.length?' 未导入：'+failed.join('；'):''),!!failed.length);
 }
-const isFileDrag=e=>!e.target.closest?.('[data-keyframe-slot],[data-keyframe-category],#storyboard-dialog,#prompt-editor,#mentions')&&!draggedAsset&&![ASSET_DRAG,FRAME_DRAG].some(type=>Array.from(e.dataTransfer?.types||[]).includes(type))&&Array.from(e.dataTransfer?.types||[]).includes('Files');let dragDepth=0;
+const isFileDrag=e=>!e.target.closest?.('[data-keyframe-slot],[data-keyframe-category],#storyboard-dialog,#prompt-editor,#mentions,.shot-audio-options,#drive-audio-editor')&&!draggedAsset&&![ASSET_DRAG,FRAME_DRAG].some(type=>Array.from(e.dataTransfer?.types||[]).includes(type))&&Array.from(e.dataTransfer?.types||[]).includes('Files');let dragDepth=0;
 const clearDrop=()=>{dragDepth=0;document.body.classList.remove('drop-active')};
 document.addEventListener('dragenter',e=>{if(!isFileDrag(e))return;e.preventDefault();e.stopPropagation();dragDepth++;if(!busy&&!importing)document.body.classList.add('drop-active')},true);
 document.addEventListener('dragover',e=>{if(!isFileDrag(e))return;e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect=busy||importing?'none':'copy'},true);
 document.addEventListener('dragleave',e=>{if(!isFileDrag(e))return;if(--dragDepth<=0)clearDrop()},true);
 document.addEventListener('drop',async e=>{
+ if(e.target.closest?.('.shot-audio-options,#drive-audio-editor')){clearDrop();return}
  if(!isFileDrag(e))return;e.preventDefault();e.stopPropagation();clearDrop();
  if(busy||importing){notice('当前操作完成后再导入。',true);return}
  if(document.body.dataset.mode!=='library'&&!$('asset-dialog').open){notice('请将素材拖入素材库节点；关键帧图片请拖到对应图片框。');return}
@@ -453,7 +473,7 @@ async function readText(file){if(file.size>1024*1024)throw Error('文字素材�
 async function importText(file,kind=category){const name=file.name.replace(/\.txt$/i,'');if(plan.assets.some(a=>normalizeFileName(a.original_name||a.name)===normalizeFileName(file.name)))throw Error('已有该素材：'+name);const description=await readText(file);clearAssetUndo();appendAsset({id:kind+'_'+randomUUID().slice(0,8),kind,name:nextAssetName(kind),original_name:file.name,description,media:[]});draft();render()}
 $('library-import').onclick=()=>{if(!busy&&!importing)$('library-file').click()};
 $('library-file').onchange=async()=>{const file=$('library-file').files[0];if(file&&!busy&&!importing){importing=true;try{await importLibrary(file)}finally{importing=false;render()}}$('library-file').value=''};
-async function importLibrary(file){try{notice('正在校验并导入素材库…');const data=new FormData();data.append('library',JSON.stringify({name:plan.library_name||'素材库',sequences:plan.asset_sequences,reference_size:plan.reference_size,assets:plan.assets}));data.append('file',file);const response=await fetch('/star7/director/library/import?category='+encodeURIComponent(category),{method:'POST',body:data});const result=await response.json();if(!response.ok)throw Error(result.error);for(const card of result.assets)retireNameAlias(plan,card.name,card.id);plan.assets=result.assets;plan.library_name=result.name;plan.asset_sequences=result.sequences;plan.reference_size=result.reference_size||plan.reference_size;clearAssetUndo();draft();render();notice(result.message)}catch(e){notice('素材库导入失败：'+e.message,true)}}
+async function importLibrary(file){try{notice('正在校验并导入素材库…');const data=new FormData();data.append('library',JSON.stringify({name:plan.library_name||'素材库',sequences:plan.asset_sequences,reference_size:plan.reference_size,assets:plan.assets}));data.append('file',file);const response=await fetch(mediaEndpoint('library/import?category='+encodeURIComponent(category)),{method:'POST',body:data});const result=await response.json();if(!response.ok)throw Error(result.error);for(const card of result.assets)retireNameAlias(plan,card.name,card.id);plan.assets=result.assets;plan.library_name=result.name;plan.asset_sequences=result.sequences;plan.reference_size=result.reference_size||plan.reference_size;clearAssetUndo();draft();render();notice(result.message)}catch(e){notice('素材库导入失败：'+e.message,true)}}
 $('library-export').onclick=async()=>{if(busy||importing)return;try{const response=await fetch('/star7/director/library/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:plan.library_name||'素材库',sequences:plan.asset_sequences,reference_size:plan.reference_size,assets:plan.assets})});if(!response.ok)throw Error((await response.json()).error);const url=URL.createObjectURL(await response.blob()),a=node('a');a.href=url;const stamp=new Date().toISOString().replace(/[-:]/g,'').replace('T','_').slice(0,15);a.download=(plan.library_name||'素材库').replace(/[<>:"/\\|?*]/g,'_')+'_'+stamp+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice('素材库已导出。')}catch(e){notice('导出失败：'+e.message,true)}};
 
 function ensureAssetSequences(){plan.asset_sequences={};for(const kind of Object.keys(kinds)){const used=initializeMaterialSlots(plan.assets,kind,materialNameLabels[kind]);plan.asset_sequences[kind]=Math.max(0,...used)}}
@@ -603,7 +623,7 @@ function projectRequest(action,body={}){return new Promise((resolve,reject)=>{co
 window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==parent)return;const data=e.data;
  if(data?.type==='star7-director-project-graph-dirty'){planRevision++;notice('',false,'edit');projectManager?.changed();refreshProcessAvailability();}
  if(data?.type==='star7-director-project-reply'){const pending=projectReplies.get(data.requestId);if(!pending)return;projectReplies.delete(data.requestId);if(data.error)pending.reject(Error(data.error));else pending.resolve(data.result)}
- if(data?.type==='star7-director-project-media'&&data.projectId===plan.id){const visit=v=>{if(Array.isArray(v))v.forEach(visit);else if(v&&typeof v==='object')for(const [k,x] of Object.entries(v)){if(['source','thumbnail_source'].includes(k)&&data.map[x])v[k]=data.map[x];else visit(x)}};visit(plan.assets);for(const shot of plan.shots){visit(shot.keyframes);visit(shot.keyframe_points)}plan.media_aliases={...plan.media_aliases,...data.aliases};render();}
+ if(data?.type==='star7-director-project-media'&&data.projectId===plan.id){const visit=v=>{if(Array.isArray(v))v.forEach(visit);else if(v&&typeof v==='object')for(const [k,x] of Object.entries(v)){if(['source','thumbnail_source'].includes(k)&&data.map[x])v[k]=data.map[x];else visit(x)}};plan.assets_owned=true;visit(plan.assets);for(const shot of plan.shots){visit(shot.keyframes);visit(shot.keyframe_points);visit(shot.drive_audio)}plan.media_aliases={...plan.media_aliases,...data.aliases};render();}
 });
 projectManager=mountProjectManager({getPlan:()=>plan,isBusy:()=>busy,onTitle:value=>{plan.title=value;$('title').value=value;draft()},request:projectRequest});
 

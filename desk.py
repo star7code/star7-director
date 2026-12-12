@@ -29,7 +29,7 @@ class _ExecutionPlan:
 
 def merge_library(plan,library):
     result=copy.deepcopy(plan)
-    if library is not None:
+    if library is not None and not plan.get("assets_owned"):
         result['assets']=copy.deepcopy(list(library))
         if hasattr(library,'reference_size'):result['reference_size']=copy.deepcopy(library.reference_size)
     from .core import normalize_refinement_generation

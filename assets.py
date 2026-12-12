@@ -7,14 +7,22 @@ from pathlib import Path
 MEDIA=Path(__file__).resolve().parent/'data'/'media'
 EXTENSIONS={'text':{'.txt'},'image':{'.png','.jpg','.jpeg','.webp','.bmp'},'audio':{'.wav','.mp3','.flac','.ogg','.m4a','.mp4','.mov','.webm','.mkv'},'video':{'.mp4','.mov','.webm','.mkv'}}
 
-def upload_target(original,kind):
+def project_media_root(root,pid):
+    from .core import identifier
+    path=Path(root).resolve()/'projects'/identifier(pid)/'media'
+    if path.resolve()!=path:
+        raise ValueError('项目素材目录不能重定向')
+    return path
+
+def upload_target(original,kind,media_root=None):
     if kind not in EXTENSIONS:raise ValueError('Unsupported media type')
     original=Path(original.replace('\\','/')).name
     suffix=Path(original).suffix.lower()
     if suffix not in EXTENSIONS[kind] or (kind=='audio' and suffix in EXTENSIONS['video']):raise ValueError('文件格式与素材类型不匹配')
-    MEDIA.mkdir(parents=True,exist_ok=True)
+    folder=media_root or MEDIA
+    folder.mkdir(parents=True,exist_ok=True)
     token=uuid.uuid4().hex+suffix
-    return MEDIA/token,original
+    return folder/token,original
 
 def verify_upload(path,kind):
     if kind=='text':
@@ -30,10 +38,11 @@ def verify_upload(path,kind):
             streams=container.streams.audio if kind=='audio' else container.streams.video
             if not streams:raise ValueError('文件没有对应媒体流')
 
-def finish_upload(path,original,kind,digest,media_root=None):
+def finish_upload(path,original,kind,digest,media_root=None,project=None):
     verify_upload(path,kind)
     relative=path.relative_to(media_root or MEDIA).as_posix() if media_root is not None or path.is_relative_to(MEDIA) else path.name
-    result={'source':'star7-director/'+relative,'type':kind,'original_name':original,'content_hash':digest,'size':path.stat().st_size}
+    prefix=f'star7-project/{project}/media/' if project else 'star7-director/'
+    result={'source':prefix+relative,'type':kind,'original_name':original,'content_hash':digest,'size':path.stat().st_size}
     if kind=='audio':
         import av
         with av.open(str(path)) as container:
@@ -47,5 +56,5 @@ def finish_upload(path,original,kind,digest,media_root=None):
         thumbnail=path.with_name(path.stem+'.thumb.webp')
         with Image.open(path) as image:
             image=ImageOps.exif_transpose(image).convert('RGB');image.thumbnail((240,240));image.save(thumbnail,'WEBP',quality=82)
-        result['thumbnail_source']='star7-director/'+str(Path(relative).with_name(thumbnail.name)).replace('\\','/')
+        result['thumbnail_source']=prefix+Path(relative).with_name(thumbnail.name).as_posix()
     return result
